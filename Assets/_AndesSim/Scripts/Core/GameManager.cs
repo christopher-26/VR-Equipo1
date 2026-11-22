@@ -28,6 +28,8 @@ public class GameManager : MonoBehaviour
     private readonly HashSet<string> _discoveredEvidences = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _appliedDefenses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _discoveredPhishingSignals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    private readonly bool[] _attackPhasesCompleted = new bool[3];
+    private readonly bool[] _defensePhasesCompleted = new bool[3];
 
     // Cronómetro de misión (Criterio de aceptación: 180 segundos)
     private float _elapsedTime = 0f;
@@ -41,6 +43,7 @@ public class GameManager : MonoBehaviour
     public event Action<SimMode> OnModeChanged;
     public event Action<string, bool> OnScenarioEnded; // (resumen, cumplió criterio de tiempo)
     public event Action OnSimulationReset;
+    public event Action OnPhaseProgressUpdated;
 
     public IReadOnlyCollection<string> DiscoveredEvidences => _discoveredEvidences;
     public IReadOnlyCollection<string> AppliedDefenses => _appliedDefenses;
@@ -275,6 +278,38 @@ public class GameManager : MonoBehaviour
     }
 
     /// <summary>
+    /// Registra como completada una de las 3 fases (0=PC1, 1=PC2, 2=PC3) para el modo indicado.
+    /// </summary>
+    public void MarkPhaseCompleted(SimMode targetMode, int phaseIndex)
+    {
+        if (phaseIndex < 0 || phaseIndex > 2) return;
+        bool[] arr = targetMode == SimMode.Defensa ? _defensePhasesCompleted : _attackPhasesCompleted;
+        if (!arr[phaseIndex])
+        {
+            arr[phaseIndex] = true;
+            Debug.Log($"{LogPrefix} Fase {phaseIndex + 1}/3 completada en modo {targetMode}.");
+            OnPhaseProgressUpdated?.Invoke();
+        }
+    }
+
+    public bool IsPhaseCompleted(SimMode targetMode, int phaseIndex)
+    {
+        if (phaseIndex < 0 || phaseIndex > 2) return false;
+        return targetMode == SimMode.Defensa ? _defensePhasesCompleted[phaseIndex] : _attackPhasesCompleted[phaseIndex];
+    }
+
+    public int GetCompletedPhaseCount(SimMode targetMode)
+    {
+        bool[] arr = targetMode == SimMode.Defensa ? _defensePhasesCompleted : _attackPhasesCompleted;
+        int count = 0;
+        for (int i = 0; i < arr.Length; i++)
+        {
+            if (arr[i]) count++;
+        }
+        return count;
+    }
+
+    /// <summary>
     /// Reinicia los contadores y colecciones para una nueva sesión.
     /// </summary>
     public void ResetSimulation()
@@ -287,6 +322,7 @@ public class GameManager : MonoBehaviour
         _scenarioEnded = false;
 
         Debug.Log($"{LogPrefix} Simulación reiniciada.");
+        OnPhaseProgressUpdated?.Invoke();
         OnSimulationReset?.Invoke();
     }
 }

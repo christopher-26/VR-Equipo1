@@ -38,7 +38,10 @@ namespace AndesSim.VR
         [SerializeField] private Camera playerCamera;
 
         [Header("--- Ciclo de Vida XR ---")]
-        [Tooltip("Asegura la inicialización síncrona del XR Loader al arrancar si estuviera detenido.")]
+        [Tooltip("Desactivado por defecto para ver el juego en pantalla completa única (como en Unity), sin pantalla dividida en 2 lentes Cardboard.")]
+        [SerializeField] private bool enableStereoCardboardXr = false;
+
+        [Tooltip("Asegura la inicialización síncrona del XR Loader al arrancar si el modo estéreo está habilitado.")]
         [SerializeField] private bool autoStartSubsystems = true;
 
         public event Action OnViewRecentered;
@@ -46,6 +49,7 @@ namespace AndesSim.VR
         public bool IsScreenNeverSleepActive => Screen.sleepTimeout == SleepTimeout.NeverSleep;
         public int CurrentTargetFrameRate => Application.targetFrameRate;
         public bool AutoStartSubsystems => autoStartSubsystems;
+        public bool EnableStereoCardboardXr => enableStereoCardboardXr;
 
         private void Awake()
         {
@@ -64,18 +68,21 @@ namespace AndesSim.VR
 
             // 2. Localización de referencias de cámara y rig
             ResolveRigReferences();
+
+            // 3. Garantizar vista única en pantalla completa si el modo estéreo está desactivado
+            EnsureFullscreenMonoCamera();
         }
 
         private void Start()
         {
-            // 3. Verificación e inicialización de XR Management en Android
+            // 4. Verificación e inicialización de XR Management en Android (solo si estéreo está habilitado)
             VerifyAndInitializeXrManagement();
 
 #if UNITY_ANDROID && !UNITY_EDITOR
-            // Primer arranque: pedir el QR del visor Cardboard (se guarda en el teléfono).
+            // Solo pedir QR de Cardboard si el usuario habilitó explícitamente la vista dividida en 2 lentes.
             try
             {
-                if (IsCardboardActive && !Google.XR.Cardboard.Api.HasDeviceParams())
+                if (enableStereoCardboardXr && IsCardboardActive && !Google.XR.Cardboard.Api.HasDeviceParams())
                 {
                     Google.XR.Cardboard.Api.ScanDeviceParams();
                 }
@@ -88,7 +95,8 @@ namespace AndesSim.VR
         }
 
 #if UNITY_ANDROID && !UNITY_EDITOR
-        private static bool IsCardboardActive =>
+        private bool IsCardboardActive =>
+            enableStereoCardboardXr &&
             XRGeneralSettings.Instance != null &&
             XRGeneralSettings.Instance.Manager != null &&
             XRGeneralSettings.Instance.Manager.isInitializationComplete &&
@@ -149,14 +157,41 @@ namespace AndesSim.VR
             }
         }
 
+        private void EnsureFullscreenMonoCamera()
+        {
+            if (enableStereoCardboardXr || playerCamera == null) return;
+
+            playerCamera.rect = new Rect(0f, 0f, 1f, 1f);
+            playerCamera.stereoTargetEye = StereoTargetEyeMask.None;
+            playerCamera.ResetAspect();
+        }
+
         /// <summary>
-        /// Verifica el estado de XRGeneralSettings y asegura que el cargador XR esté activo e iniciado en Android.
+        /// Verifica el estado de XRGeneralSettings y asegura pantalla completa única (o Cardboard estéreo si fue habilitado).
         /// </summary>
         private void VerifyAndInitializeXrManagement()
         {
 #if UNITY_ANDROID && !UNITY_EDITOR
             try
             {
+                if (!enableStereoCardboardXr)
+                {
+                    if (XRGeneralSettings.Instance != null && XRGeneralSettings.Instance.Manager != null)
+                    {
+                        XRManagerSettings activeMgr = XRGeneralSettings.Instance.Manager;
+                        if (activeMgr.activeLoader != null || activeMgr.isInitializationComplete)
+                        {
+                            activeMgr.StopSubsystems();
+                            activeMgr.DeinitializeLoader();
+                            Debug.Log($"{LogPrefix} Subsistema estéreo XR detenido para renderizado en pantalla completa única.");
+                        }
+                    }
+
+                    EnsureFullscreenMonoCamera();
+                    Debug.Log($"{LogPrefix} <color=#4EC9B0>Modo pantalla completa única activo (60 FPS, táctil + giroscopio).</color>");
+                    return;
+                }
+
                 if (XRGeneralSettings.Instance != null && XRGeneralSettings.Instance.Manager != null)
                 {
                     XRManagerSettings manager = XRGeneralSettings.Instance.Manager;
@@ -217,8 +252,18 @@ namespace AndesSim.VR
                 }
             }
 
-            // 2. Compensación geométrica del Rig (Universal para Cardboard y Gyro sin deriva)
-            if (playerCamera != null && playerRigRoot != null)
+            // 2. Restablecer ángulos locales del simulador táctil / cámara en modo pantalla completa
+            if (playerCamera != null)
+            {
+                EditorVrCameraSimulator sim = playerCamera.GetComponent<EditorVrCameraSimulator>();
+                if (sim != null)
+                {
+                    sim.ResetViewAngles();
+                }
+            }
+
+            // 3. Compensación geométrica del Rig (Universal para Cardboard y Gyro sin deriva)
+            if (enableStereoCardboardXr && playerCamera != null && playerRigRoot != null)
             {
                 Vector3 cameraForward = playerCamera.transform.forward;
                 cameraForward.y = 0f; // Proyectar sobre el plano horizontal

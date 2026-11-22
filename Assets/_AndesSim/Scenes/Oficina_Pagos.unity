@@ -24745,8 +24745,8 @@ MonoBehaviour:
   attributionAiText: {fileID: 0}
   legalEthicsText: {fileID: 0}
   targetCamera: {fileID: 0}
-  spawnDistanceInFront: 2.1
-  fadeDuration: 0.25
+  spawnDistanceInFront: 0.74
+  fadeDuration: 0.20
   audioSource: {fileID: 0}
   openModalSound: {fileID: 0}
   closeModalSound: {fileID: 0}
@@ -38735,7 +38735,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::AndesSim.UI.EndScenarioPanelUI
   panelRoot: {fileID: 0}
   panelCanvasGroup: {fileID: 0}
-  spawnDistanceInFront: 2.2
+  spawnDistanceInFront: 0.74
   targetCamera: {fileID: 0}
   outcomeHeaderTitleText: {fileID: 0}
   outcomeHeaderBorder: {fileID: 0}
@@ -44546,7 +44546,7 @@ MonoBehaviour:
   telephoneSource: {fileID: 0}
   printerSource: {fileID: 0}
   alertSource: {fileID: 0}
-  officeAmbienceClip: {fileID: 0}
+  officeAmbienceClip: {fileID: 8300000, guid: 8ed19a3a033b42941801548e1c7238e7, type: 3}
   phoneRingClip: {fileID: 0}
   printerWorkClip: {fileID: 0}
   warningAlertClip: {fileID: 0}
@@ -66755,7 +66755,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::AndesSim.Audio.AudioManager
   menuIntroMusicClip: {fileID: 8300000, guid: 6d43006e2637c694c933075bca03c514, type: 3}
   investigationMusicClip: {fileID: 8300000, guid: 058c7296db3b6f745bb5ca94e6f8aa64, type: 3}
-  attackTensionMusicClip: {fileID: 8300000, guid: 38ecb122f8e2b154f968d3c994fbdffd, type: 3}
+  attackTensionMusicClip: {fileID: 8300000, guid: 6701f0cfde408dd47ad0ff3a1161f176, type: 3}
   infectionVoiceAlertClip: {fileID: 8300000, guid: 9b2e3a089feae4e90a67080da05ef417, type: 3}
   defenseVictoryMusicClip: {fileID: 8300000, guid: 430a55dbf51836a4db6a82835b673320, type: 3}
   ambientNightOfficeClip: {fileID: 8300000, guid: 8ed19a3a033b42941801548e1c7238e7, type: 3}
@@ -66776,8 +66776,8 @@ MonoBehaviour:
   alarmSource: {fileID: 0}
   voiceSource: {fileID: 0}
   masterVolume: 0.85
-  musicVolume: 0.5
-  ambientVolume: 0.35
+  musicVolume: 0.45
+  ambientVolume: 0.05
   sfxVolume: 0.85
   alarmVolume: 0.8
   voiceVolume: 1

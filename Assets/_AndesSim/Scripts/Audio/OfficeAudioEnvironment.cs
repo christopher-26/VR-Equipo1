@@ -75,7 +75,7 @@ namespace AndesSim.Audio
 
             ambientLoopSource.loop = true;
             ambientLoopSource.spatialBlend = 0.3f; // Semi-ambiental
-            ambientLoopSource.volume = 0.25f * masterVolume;
+            ambientLoopSource.volume = 0.04f * masterVolume;
 
             if (officeAmbienceClip == null)
             {
@@ -142,13 +142,15 @@ namespace AndesSim.Audio
             int sampleCount = (int)(sampleRate * duration);
             float[] samples = new float[sampleCount];
 
+            // Frecuencias exactas en ciclo entero para loop 100% limpio sin ruido ni chispeo
+            float f1 = Mathf.Round(Mathf.Max(90f, frequency) * duration) / duration;
+            float f2 = Mathf.Round(165f * duration) / duration;
+
             for (int i = 0; i < sampleCount; i++)
             {
                 float t = (float)i / sampleRate;
-                // Onda sinusoidal suave de 120Hz + ruido blanco suave
-                float sine = Mathf.Sin(2 * Mathf.PI * frequency * t) * 0.15f;
-                float noise = (Random.value * 2f - 1f) * 0.03f;
-                samples[i] = sine + noise;
+                float lfo = 0.72f + 0.28f * Mathf.Sin(2f * Mathf.PI * (1f / duration) * t);
+                samples[i] = (Mathf.Sin(2f * Mathf.PI * f1 * t) * 0.025f + Mathf.Sin(2f * Mathf.PI * f2 * t) * 0.012f) * lfo;
             }
 
             AudioClip clip = AudioClip.Create("Procedural_OfficeHum", sampleCount, 1, sampleRate, false);

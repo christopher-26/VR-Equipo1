@@ -35,8 +35,16 @@ namespace AndesSim.VR
         [Tooltip("Invierte el eje vertical (Pitch).")]
         [SerializeField] private bool invertPitch = false;
 
-        [Header("--- Fallback Android (Giroscopio sin XR) ---")]
-        [Tooltip("Habilita Input.gyro si el plugin de Cardboard XR no está activo en el inicio.")]
+        [Header("--- Controles Táctiles Móviles (Android) ---")]
+        [Tooltip("Permite girar la cámara 360° deslizando el dedo por la pantalla en Android.")]
+        [SerializeField] private bool enableTouchLook = true;
+
+        [Tooltip("Sensibilidad de giro al arrastrar el dedo sobre la pantalla táctil.")]
+        [Range(0.4f, 4f)]
+        [SerializeField] private float touchLookSensitivity = 1.6f;
+
+        [Header("--- Sensor de Orientación Android (Giroscopio Incremental) ---")]
+        [Tooltip("Aplica movimiento suave por giroscopio/actitud del dispositivo sin bloquear el control táctil.")]
         [SerializeField] private bool enableGyroFallback = true;
 
         // Ángulos de rotación en espacio local
@@ -44,14 +52,44 @@ namespace AndesSim.VR
         private float _pitch = 0f;
         private float _roll = 0f;
 
-        // Estado del giroscopio Android
+        // Estado del control táctil en Android
+        private bool _isTouchDragging = false;
+#if UNITY_ANDROID && !UNITY_EDITOR
+        private bool _hasActiveTouch = false;
+        private Vector2 _touchDownPos;
+        private Vector2 _lastTouchPos;
+        private const float TouchDragThresholdPx = 10f;
+
+        // Estado del giroscopio Android (incremental sin forzar bloqueo de cámara)
+        private bool _hasGyroSample = false;
+        private Quaternion _prevGyroWorldRot = Quaternion.identity;
+#endif
         private bool _gyroInitialized = false;
 
         public float MouseSensitivity => mouseSensitivity;
         public float RollSensitivity => rollSensitivity;
+        public bool EnableTouchLook => enableTouchLook;
+        public float TouchLookSensitivity => touchLookSensitivity;
         public bool InvertPitch => invertPitch;
         public bool EnableGyroFallback => enableGyroFallback;
         public bool IsGyroInitialized => _gyroInitialized;
+        public bool IsTouchDragging => _isTouchDragging;
+
+        /// <summary>
+        /// Restablece los ángulos locales de cámara al teletransportarse a una estación o recentrar vista.
+        /// </summary>
+        public void ResetViewAngles(float yaw = 0f, float pitch = 0f, float roll = 0f)
+        {
+            _yaw = NormalizeAngle(yaw);
+            _pitch = Mathf.Clamp(NormalizeAngle(pitch), -85f, 85f);
+            _roll = Mathf.Clamp(NormalizeAngle(roll), -45f, 45f);
+            _isTouchDragging = false;
+#if UNITY_ANDROID && !UNITY_EDITOR
+            _hasActiveTouch = false;
+            _hasGyroSample = false;
+#endif
+            transform.localRotation = Quaternion.Euler(_pitch, _yaw, _roll);
+        }
 
         private void Start()
         {
@@ -322,8 +360,8 @@ namespace AndesSim.VR
 
 #if UNITY_ANDROID && !UNITY_EDITOR
         /// <summary>
-        /// Configura el giroscopio del smartphone en caso de que no haya subsistema XR activo.
-        /// Compatible tanto con New Input System (AttitudeSensor) como con Legacy Input Manager (Input.gyro).
+        /// Inicializa el sensor de orientación del smartphone de forma no intrusiva.
+        /// Compatible con New Input System (AttitudeSensor) y Legacy Input Manager (Input.gyro).
         /// </summary>
         private void InitializeAndroidGyroscope()
         {
@@ -352,36 +390,206 @@ namespace AndesSim.VR
         }
 
         /// <summary>
-        /// Aplica la rotación del giroscopio si Cardboard XR no está tomando el control.
+        /// Gestiona la movilidad completa de la cámara en Android:
+        /// 1. Arrastrar un dedo sobre la pantalla gira la vista 360° en horizontal y vertical.
+        /// 2. El giroscopio aporta rotación incremental suave sin anular el arrastre táctil.
         /// </summary>
         private void HandleAndroidGyroFallback()
         {
-            if (!_gyroInitialized || !enableGyroFallback) return;
-            // Con Cardboard XR activo, el TrackedPoseDriver ya mueve la cabeza: no pelear con él.
+            // Solo ceder la rotación si un visor estéreo XR activo controla la cámara.
             if (UnityEngine.XR.XRSettings.isDeviceActive) return;
 
-#if ENABLE_INPUT_SYSTEM
-            if (AttitudeSensor.current != null && AttitudeSensor.current.enabled)
+            if (enableTouchLook)
             {
-                Quaternion attitude = AttitudeSensor.current.attitude.ReadValue();
-                Quaternion convertedRotation = new Quaternion(attitude.x, attitude.y, -attitude.z, -attitude.w);
-                transform.localRotation = Quaternion.Euler(90f, 0f, 0f) * convertedRotation;
-                return;
+                HandleAndroidTouchLook();
+            }
+
+            if (!_isTouchDragging)
+            {
+                HandleAndroidGyroDelta();
+            }
+            else
+            {
+                // Al terminar de deslizar el dedo, recalibrar línea base del giroscopio para evitar saltos.
+                _hasGyroSample = false;
+            }
+
+            transform.localRotation = Quaternion.Euler(_pitch, _yaw, _roll);
+        }
+
+        private void HandleAndroidTouchLook()
+        {
+            if (TryGetPrimaryTouch(out bool pressed, out bool justBegan, out bool justEnded, out Vector2 touchPos))
+            {
+                if (justBegan)
+                {
+                    _hasActiveTouch = true;
+                    _isTouchDragging = false;
+                    _touchDownPos = touchPos;
+                    _lastTouchPos = touchPos;
+                    return;
+                }
+
+                if (_hasActiveTouch && pressed)
+                {
+                    Vector2 delta = touchPos - _lastTouchPos;
+                    _lastTouchPos = touchPos;
+
+                    // Ignorar saltos anómalos de multitouch al cambiar de dedo.
+                    if (Mathf.Abs(delta.x) > 280f || Mathf.Abs(delta.y) > 280f)
+                    {
+                        return;
+                    }
+
+                    if (!_isTouchDragging)
+                    {
+                        if (Vector2.Distance(touchPos, _touchDownPos) >= TouchDragThresholdPx)
+                        {
+                            _isTouchDragging = true;
+                        }
+                        else
+                        {
+                            return;
+                        }
+                    }
+
+                    float degPerPx = (touchLookSensitivity * 115f) / Mathf.Max(600f, Screen.height);
+                    float pitchSign = invertPitch ? 1f : -1f;
+
+                    _yaw = NormalizeAngle(_yaw + delta.x * degPerPx);
+                    _pitch = Mathf.Clamp(_pitch + delta.y * degPerPx * pitchSign, -85f, 85f);
+                }
+
+                if (justEnded || !pressed)
+                {
+                    _hasActiveTouch = false;
+                    _isTouchDragging = false;
+                }
+            }
+            else
+            {
+                _hasActiveTouch = false;
+                _isTouchDragging = false;
+            }
+        }
+
+        private static bool TryGetPrimaryTouch(out bool isPressed, out bool justBegan, out bool justEnded, out Vector2 position)
+        {
+#if ENABLE_INPUT_SYSTEM
+            if (Touchscreen.current != null)
+            {
+                var primary = Touchscreen.current.primaryTouch;
+                var phase = primary.phase.ReadValue();
+                isPressed = primary.press.isPressed ||
+                            phase == UnityEngine.InputSystem.TouchPhase.Began ||
+                            phase == UnityEngine.InputSystem.TouchPhase.Moved ||
+                            phase == UnityEngine.InputSystem.TouchPhase.Stationary;
+                justBegan = primary.press.wasPressedThisFrame || phase == UnityEngine.InputSystem.TouchPhase.Began;
+                justEnded = primary.press.wasReleasedThisFrame ||
+                            phase == UnityEngine.InputSystem.TouchPhase.Ended ||
+                            phase == UnityEngine.InputSystem.TouchPhase.Canceled;
+                position = primary.position.ReadValue();
+                return isPressed || justBegan || justEnded;
             }
 #endif
 #if ENABLE_LEGACY_INPUT_MANAGER
             try
             {
-                if (!UnityEngine.XR.XRSettings.isDeviceActive)
+                if (Input.touchCount > 0)
                 {
-                    Quaternion attitude = Input.gyro.attitude;
-                    // Transformación de coordenadas de giroscopio de Android hacia el espacio de Unity
-                    Quaternion convertedRotation = new Quaternion(attitude.x, attitude.y, -attitude.z, -attitude.w);
-                    transform.localRotation = Quaternion.Euler(90f, 0f, 0f) * convertedRotation;
+                    Touch t = Input.GetTouch(0);
+                    isPressed = t.phase == UnityEngine.TouchPhase.Began || t.phase == UnityEngine.TouchPhase.Moved || t.phase == UnityEngine.TouchPhase.Stationary;
+                    justBegan = t.phase == UnityEngine.TouchPhase.Began;
+                    justEnded = t.phase == UnityEngine.TouchPhase.Ended || t.phase == UnityEngine.TouchPhase.Canceled;
+                    position = t.position;
+                    return true;
                 }
             }
             catch { }
 #endif
+            isPressed = false;
+            justBegan = false;
+            justEnded = false;
+            position = Vector2.zero;
+            return false;
+        }
+
+        private void HandleAndroidGyroDelta()
+        {
+            if (!_gyroInitialized || !enableGyroFallback) return;
+            if (!TryReadAndroidWorldAttitude(out Quaternion currentWorldRot)) return;
+
+            if (!_hasGyroSample)
+            {
+                _prevGyroWorldRot = currentWorldRot;
+                _hasGyroSample = true;
+                return;
+            }
+
+            Vector3 prevFwd = _prevGyroWorldRot * Vector3.forward;
+            Vector3 currFwd = currentWorldRot * Vector3.forward;
+            _prevGyroWorldRot = currentWorldRot;
+
+            // Evitar singularidad cuando el teléfono está totalmente horizontal sobre la mesa.
+            Vector3 prevXZ = new Vector3(prevFwd.x, 0f, prevFwd.z);
+            Vector3 currXZ = new Vector3(currFwd.x, 0f, currFwd.z);
+
+            float dYaw = 0f;
+            if (prevXZ.sqrMagnitude > 0.08f && currXZ.sqrMagnitude > 0.08f)
+            {
+                dYaw = Vector3.SignedAngle(prevXZ.normalized, currXZ.normalized, Vector3.up);
+            }
+
+            float prevPitch = -Mathf.Asin(Mathf.Clamp(prevFwd.y, -1f, 1f)) * Mathf.Rad2Deg;
+            float currPitch = -Mathf.Asin(Mathf.Clamp(currFwd.y, -1f, 1f)) * Mathf.Rad2Deg;
+            float dPitch = currPitch - prevPitch;
+
+            float totalDelta = Mathf.Abs(dYaw) + Mathf.Abs(dPitch);
+            if (totalDelta < 0.05f || totalDelta > 15f) return;
+
+            _yaw = NormalizeAngle(_yaw + dYaw);
+            _pitch = Mathf.Clamp(_pitch + dPitch, -85f, 85f);
+        }
+
+        private static bool TryReadAndroidWorldAttitude(out Quaternion worldRotation)
+        {
+            Quaternion raw = Quaternion.identity;
+            bool hasSample = false;
+
+#if ENABLE_INPUT_SYSTEM
+            if (AttitudeSensor.current != null && AttitudeSensor.current.enabled)
+            {
+                raw = AttitudeSensor.current.attitude.ReadValue();
+                hasSample = true;
+            }
+#endif
+#if ENABLE_LEGACY_INPUT_MANAGER
+            if (!hasSample)
+            {
+                try
+                {
+                    raw = Input.gyro.attitude;
+                    hasSample = true;
+                }
+                catch { }
+            }
+#endif
+            if (!hasSample)
+            {
+                worldRotation = Quaternion.identity;
+                return false;
+            }
+
+            float lenSq = raw.x * raw.x + raw.y * raw.y + raw.z * raw.z + raw.w * raw.w;
+            if (lenSq < 0.5f)
+            {
+                worldRotation = Quaternion.identity;
+                return false;
+            }
+
+            Quaternion converted = new Quaternion(raw.x, raw.y, -raw.z, -raw.w);
+            worldRotation = Quaternion.Euler(90f, 0f, 0f) * converted;
+            return true;
         }
 #endif
 

@@ -99,8 +99,8 @@ namespace AndesSim.Audio
 
         [Header("--- 3. Controles de Volumen ---")]
         [Range(0f, 1f)] [SerializeField] private float masterVolume = 0.85f;
-        [Range(0f, 1f)] [SerializeField] private float musicVolume = 0.50f;
-        [Range(0f, 1f)] [SerializeField] private float ambientVolume = 0.35f;
+        [Range(0f, 1f)] [SerializeField] private float musicVolume = 0.45f;
+        [Range(0f, 1f)] [SerializeField] private float ambientVolume = 0.05f;
         [Range(0f, 1f)] [SerializeField] private float sfxVolume = 0.85f;
         [Range(0f, 1f)] [SerializeField] private float alarmVolume = 0.80f;
         [Range(0f, 1f)] [SerializeField] private float voiceVolume = 1.00f;
@@ -116,11 +116,22 @@ namespace AndesSim.Audio
 
         private Coroutine _musicCrossfadeCoroutine;
         private Coroutine _voiceDuckCoroutine;
+        private Coroutine _narrationSequenceCoroutine;
         private MusicTheme _currentMusicTheme = MusicTheme.None;
         private readonly System.Collections.Generic.Dictionary<string, AudioClip> _narrationCache =
             new System.Collections.Generic.Dictionary<string, AudioClip>(StringComparer.OrdinalIgnoreCase);
         private string _lastNarrationKey;
+        private string _currentCaption = string.Empty;
         private float _lastNarrationRealtime = -999f;
+        private float _lastClickNarrationRealtime = -999f;
+        private float _hoverSuppressedUntil = -999f;
+
+        public event Action<string, string> OnNarrationStarted;
+        public event Action OnNarrationStopped;
+
+        public string CurrentCaption => _currentCaption;
+        public bool IsNarrating => voiceSource != null && voiceSource.isPlaying;
+        public int NarrationPlayCount { get; private set; }
 
         #region Propiedades Públicas
 
@@ -297,11 +308,7 @@ namespace AndesSim.Audio
                 investigationMusicClip = UnityEditor.AssetDatabase.LoadAssetAtPath<AudioClip>("Assets/_AndesSim/Audio/Music/Music_CyberInvestigation_Theme.wav");
             if (attackTensionMusicClip == null)
             {
-                attackTensionMusicClip = UnityEditor.AssetDatabase.LoadAssetAtPath<AudioClip>("Assets/Horror_Music_Free_Starter_Kit/WAV_LIGHT_TENSION_LOOP_The_Urge_to_Kill.wav");
-                if (attackTensionMusicClip == null)
-                    attackTensionMusicClip = UnityEditor.AssetDatabase.LoadAssetAtPath<AudioClip>("Assets/Horror_Music_Free_Starter_Kit/WAV_LIGHT_TENSION_LOOP_Run_for_Your_Life.wav");
-                if (attackTensionMusicClip == null)
-                    attackTensionMusicClip = UnityEditor.AssetDatabase.LoadAssetAtPath<AudioClip>("Assets/_AndesSim/Audio/Music/Music_AttackTension_Theme.wav");
+                attackTensionMusicClip = UnityEditor.AssetDatabase.LoadAssetAtPath<AudioClip>("Assets/_AndesSim/Audio/Music/Music_AttackTension_Theme.wav");
             }
             if (infectionVoiceAlertClip == null)
             {
@@ -396,8 +403,6 @@ namespace AndesSim.Audio
 
         private IEnumerator CrossfadeMusicRoutine(AudioClip newClip, float duration, bool loop)
         {
-            float targetVol = musicVolume * masterVolume;
-
             if (musicSource.isPlaying && musicSource.clip != null && duration > 0.05f)
             {
                 float startVol = musicSource.volume;
@@ -406,7 +411,7 @@ namespace AndesSim.Audio
 
                 while (elapsed < halfDuration)
                 {
-                    elapsed += Time.deltaTime;
+                    elapsed += Time.unscaledDeltaTime;
                     musicSource.volume = Mathf.Lerp(startVol, 0f, elapsed / halfDuration);
                     yield return null;
                 }
@@ -417,22 +422,24 @@ namespace AndesSim.Audio
             {
                 musicSource.clip = newClip;
                 musicSource.loop = loop;
+                musicSource.volume = 0f;
                 musicSource.Play();
 
                 float elapsed = 0f;
                 float inDuration = duration > 0.05f ? duration * 0.5f : 0.01f;
                 while (elapsed < inDuration)
                 {
-                    elapsed += Time.deltaTime;
+                    elapsed += Time.unscaledDeltaTime;
+                    float targetVol = musicVolume * masterVolume * (IsNarrating ? 0.28f : 1f);
                     musicSource.volume = Mathf.Lerp(0f, targetVol, elapsed / inDuration);
                     yield return null;
                 }
-                musicSource.volume = targetVol;
+                musicSource.volume = musicVolume * masterVolume * (IsNarrating ? 0.28f : 1f);
             }
             else
             {
                 musicSource.Stop();
-                musicSource.volume = targetVol;
+                musicSource.volume = musicVolume * masterVolume;
             }
 
             _musicCrossfadeCoroutine = null;
@@ -463,15 +470,64 @@ namespace AndesSim.Audio
             if (voiceSource != null) voiceSource.volume = voiceVolume * masterVolume;
         }
 
+        public void SuppressHoverNarrationFor(float seconds)
+        {
+            _hoverSuppressedUntil = Mathf.Max(_hoverSuppressedUntil, Time.realtimeSinceStartup + Mathf.Max(0f, seconds));
+        }
+
+        /// <summary>
+        /// Desactivado globalmente: la narración de cada botón solo se dispara cuando el usuario hace clic o pulsa.
+        /// </summary>
+        public bool TryPlayHoverNarration(string clipKey)
+        {
+            return false;
+        }
+
         public void PlayNarration(string clipKey, bool interruptCurrent = true, float minRepeatCooldown = 3.0f)
         {
-            if (!enableVoiceNarration || string.IsNullOrEmpty(clipKey) || voiceSource == null) return;
-            if (!interruptCurrent && voiceSource.isPlaying) return;
+            if (_narrationSequenceCoroutine != null)
+            {
+                StopCoroutine(_narrationSequenceCoroutine);
+                _narrationSequenceCoroutine = null;
+            }
+            PlayNarrationInternal(clipKey, interruptCurrent, minRepeatCooldown, isPriorityClick: true);
+        }
+
+        public void PlayNarrationSequence(params string[] clipKeys)
+        {
+            if (!enableVoiceNarration || clipKeys == null || clipKeys.Length == 0) return;
+            if (_narrationSequenceCoroutine != null) StopCoroutine(_narrationSequenceCoroutine);
+            _narrationSequenceCoroutine = StartCoroutine(PlayNarrationSequenceRoutine(clipKeys));
+        }
+
+        private IEnumerator PlayNarrationSequenceRoutine(string[] clipKeys)
+        {
+            for (int i = 0; i < clipKeys.Length; i++)
+            {
+                string key = clipKeys[i];
+                if (string.IsNullOrEmpty(key)) continue;
+                bool started = PlayNarrationInternal(key, interruptCurrent: true, minRepeatCooldown: 0.4f, isPriorityClick: true);
+                if (!started) continue;
+
+                yield return null;
+                while (voiceSource != null && voiceSource.isPlaying)
+                {
+                    yield return null;
+                }
+                yield return new WaitForSecondsRealtime(0.20f);
+            }
+            _narrationSequenceCoroutine = null;
+        }
+
+        private bool PlayNarrationInternal(string clipKey, bool interruptCurrent, float minRepeatCooldown, bool isPriorityClick)
+        {
+            if (!enableVoiceNarration || string.IsNullOrEmpty(clipKey) || voiceSource == null) return false;
+            if (!interruptCurrent && voiceSource.isPlaying) return false;
 
             if (string.Equals(_lastNarrationKey, clipKey, StringComparison.OrdinalIgnoreCase) &&
                 (Time.realtimeSinceStartup - _lastNarrationRealtime) < minRepeatCooldown)
             {
-                return;
+                return false;
             }
 
             if (!_narrationCache.TryGetValue(clipKey, out AudioClip clip) || clip == null)
@@ -480,22 +536,36 @@ namespace AndesSim.Audio
                 _narrationCache[clipKey] = clip;
             }
 
-            if (clip == null) return;
+            if (clip == null) return false;
 
             _lastNarrationKey = clipKey;
             _lastNarrationRealtime = Time.realtimeSinceStartup;
+            NarrationPlayCount++;
+            if (isPriorityClick)
+            {
+                _lastClickNarrationRealtime = Time.realtimeSinceStartup;
+            }
 
             voiceSource.Stop();
             voiceSource.clip = clip;
             voiceSource.volume = voiceVolume * masterVolume;
             voiceSource.Play();
 
+            _currentCaption = NarrationCatalog.GetCaption(clipKey);
+            OnNarrationStarted?.Invoke(clipKey, _currentCaption);
+
             if (_voiceDuckCoroutine != null) StopCoroutine(_voiceDuckCoroutine);
             _voiceDuckCoroutine = StartCoroutine(DuckMusicWhileSpeakingRoutine(clip.length));
+            return true;
         }
 
         public void StopNarration()
         {
+            if (_narrationSequenceCoroutine != null)
+            {
+                StopCoroutine(_narrationSequenceCoroutine);
+                _narrationSequenceCoroutine = null;
+            }
             if (_voiceDuckCoroutine != null)
             {
                 StopCoroutine(_voiceDuckCoroutine);
@@ -505,6 +575,8 @@ namespace AndesSim.Audio
             {
                 voiceSource.Stop();
             }
+            _currentCaption = string.Empty;
+            OnNarrationStopped?.Invoke();
             if (musicSource != null)
             {
                 musicSource.volume = musicVolume * masterVolume;
@@ -516,24 +588,34 @@ namespace AndesSim.Audio
             float deadline = Time.realtimeSinceStartup + clipLength + 0.15f;
             while (Time.realtimeSinceStartup < deadline && voiceSource != null && voiceSource.isPlaying)
             {
-                if (musicSource != null && musicSource.isPlaying)
+                if (musicSource != null && musicSource.isPlaying && _musicCrossfadeCoroutine == null)
                 {
-                    musicSource.volume = Mathf.Min(musicSource.volume, musicVolume * masterVolume * 0.30f);
+                    float duckedVol = musicVolume * masterVolume * 0.28f;
+                    musicSource.volume = Mathf.MoveTowards(musicSource.volume, duckedVol, Time.unscaledDeltaTime * 2.5f);
                 }
                 yield return null;
             }
+
+            _currentCaption = string.Empty;
+            OnNarrationStopped?.Invoke();
 
             if (musicSource != null)
             {
                 float startVol = musicSource.volume;
                 float elapsed = 0f;
-                while (elapsed < 0.45f)
+                while (elapsed < 0.55f)
                 {
-                    elapsed += Time.deltaTime;
-                    musicSource.volume = Mathf.Lerp(startVol, musicVolume * masterVolume, elapsed / 0.45f);
+                    elapsed += Time.unscaledDeltaTime;
+                    if (_musicCrossfadeCoroutine == null)
+                    {
+                        musicSource.volume = Mathf.Lerp(startVol, musicVolume * masterVolume, elapsed / 0.55f);
+                    }
                     yield return null;
                 }
-                musicSource.volume = musicVolume * masterVolume;
+                if (_musicCrossfadeCoroutine == null)
+                {
+                    musicSource.volume = musicVolume * masterVolume;
+                }
             }
             _voiceDuckCoroutine = null;
         }
@@ -572,11 +654,11 @@ namespace AndesSim.Audio
         }
 
         /// <summary>
-        /// Reproduce la reacción de voz del NPC (04. What's That) cuando el jugador abre el enlace malicioso.
+        /// Suprime la exclamación antigua para mantener exclusivamente la narración tranquila de voz masculina.
         /// </summary>
         public void PlayInfectionVoiceAlert(Vector3 position = default)
         {
-            if (infectionVoiceAlertClip == null) return;
+            if (enableVoiceNarration || infectionVoiceAlertClip == null) return;
             if (position != default)
                 PlaySoundAtPosition(infectionVoiceAlertClip, position, 1.0f, 0.75f);
             else
@@ -687,6 +769,13 @@ namespace AndesSim.Audio
             PlayQuarantineSuccess();
             if (GameManager.I != null && GameManager.I.IsScenarioEnded) return;
 
+            bool isDefenseOverlayNarrating = voiceSource != null && voiceSource.isPlaying &&
+                !string.IsNullOrEmpty(_lastNarrationKey) &&
+                (_lastNarrationKey.StartsWith("Voice_Def_PC", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(_lastNarrationKey, "Voice_12_CuarentenaSandbox", StringComparison.OrdinalIgnoreCase));
+
+            if (isDefenseOverlayNarrating) return;
+
             int defCount = GameManager.I != null ? GameManager.I.AppliedDefenses.Count : 0;
             if (defCount >= 3)
             {
@@ -694,12 +783,7 @@ namespace AndesSim.Audio
             }
             else
             {
-                bool isQuarantineVoiceActive = voiceSource != null && voiceSource.isPlaying &&
-                    string.Equals(_lastNarrationKey, "Voice_12_CuarentenaSandbox", StringComparison.OrdinalIgnoreCase);
-                if (!isQuarantineVoiceActive)
-                {
-                    PlayNarration("Voice_16_DefensaActivada", true, 2.5f);
-                }
+                PlayNarration("Voice_16_DefensaActivada", true, 2.5f);
             }
         }
 
@@ -707,7 +791,23 @@ namespace AndesSim.Audio
         {
             PlayPhishingSignal();
             int count = GameManager.I != null ? GameManager.I.DiscoveredPhishingSignals.Count : 0;
-            PlayNarration(count >= 3 ? "Voice_09_TresSenalesCompletas" : "Voice_08_SenalDetectada", true, 1.5f);
+
+            string clueKey = "Voice_08_SenalDetectada";
+            if (!string.IsNullOrEmpty(signalId))
+            {
+                if (signalId.IndexOf("Remitente", StringComparison.OrdinalIgnoreCase) >= 0) clueKey = "Voice_Clue_DominioFalso";
+                else if (signalId.IndexOf("Urgencia", StringComparison.OrdinalIgnoreCase) >= 0) clueKey = "Voice_Clue_Urgencia";
+                else if (signalId.IndexOf("Enlace", StringComparison.OrdinalIgnoreCase) >= 0) clueKey = "Voice_Clue_ArchivoScr";
+            }
+
+            if (count >= 3)
+            {
+                PlayNarrationSequence(clueKey, "Voice_09_TresSenalesCompletas");
+            }
+            else
+            {
+                PlayNarration(clueKey, true, 1.2f);
+            }
         }
 
         private void HandleModeChanged(SimMode newMode)
@@ -730,28 +830,17 @@ namespace AndesSim.Audio
         private AudioClip GenerateAmbientNightOfficeClip()
         {
             int sampleRate = 44100;
-            float duration = 4.0f;
+            float duration = 6.0f;
             int numSamples = (int)(sampleRate * duration);
             float[] samples = new float[numSamples];
-            float b0 = 0f, b1 = 0f, b2 = 0f, b3 = 0f, b4 = 0f, b5 = 0f, b6 = 0f;
-            System.Random rand = new System.Random(1337);
+            float f1 = Mathf.Round(110f * duration) / duration;
+            float f2 = Mathf.Round(165f * duration) / duration;
 
             for (int i = 0; i < numSamples; i++)
             {
-                float white = (float)(rand.NextDouble() * 2.0 - 1.0);
-                b0 = 0.99886f * b0 + white * 0.0555179f;
-                b1 = 0.99332f * b1 + white * 0.0750759f;
-                b2 = 0.96900f * b2 + white * 0.1538520f;
-                b3 = 0.86650f * b3 + white * 0.3104856f;
-                b4 = 0.55000f * b4 + white * 0.5329522f;
-                b5 = -0.7616f * b5 - white * 0.0168980f;
-                float pink = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362f) * 0.045f;
-                b6 = white * 0.115926f;
-
                 float t = (float)i / sampleRate;
-                float hum60 = Mathf.Sin(2f * Mathf.PI * 60f * t) * 0.035f;
-                float hum120 = Mathf.Sin(2f * Mathf.PI * 120f * t) * 0.020f;
-                samples[i] = Mathf.Clamp(pink + hum60 + hum120, -1f, 1f);
+                float lfo = 0.72f + 0.28f * Mathf.Sin(2f * Mathf.PI * (1f / duration) * t);
+                samples[i] = (Mathf.Sin(2f * Mathf.PI * f1 * t) * 0.018f + Mathf.Sin(2f * Mathf.PI * f2 * t) * 0.010f) * lfo;
             }
 
             AudioClip clip = AudioClip.Create("Procedural_AmbientOffice", numSamples, 1, sampleRate, false);
@@ -1005,84 +1094,47 @@ namespace AndesSim.Audio
 
         private AudioClip GenerateProceduralMenuMusic()
         {
-            int sampleRate = 44100;
-            float duration = 6.0f;
-            int numSamples = (int)(sampleRate * duration);
-            float[] samples = new float[numSamples];
-
-            for (int i = 0; i < numSamples; i++)
-            {
-                float t = (float)i / sampleRate;
-                float drone = Mathf.Sin(2f * Mathf.PI * 73.42f * t) * 0.25f;
-                float pad = Mathf.Sin(2f * Mathf.PI * 293.66f * t) * 0.08f + Mathf.Sin(2f * Mathf.PI * 440f * t) * 0.05f;
-                float fade = (t < 0.5f) ? (t / 0.5f) : (t > duration - 0.5f ? (duration - t) / 0.5f : 1f);
-                samples[i] = (drone + pad) * fade;
-            }
-
-            AudioClip clip = AudioClip.Create("Procedural_MenuMusic", numSamples, 1, sampleRate, false);
-            clip.SetData(samples, 0);
-            return clip;
+            return GenerateWarmChordPad("Procedural_MenuMusic", 8.0f, 130.81f, 196.00f, 246.94f, 329.63f);
         }
 
         private AudioClip GenerateProceduralInvestigationMusic()
         {
-            int sampleRate = 44100;
-            float duration = 8.0f;
-            int numSamples = (int)(sampleRate * duration);
-            float[] samples = new float[numSamples];
-
-            for (int i = 0; i < numSamples; i++)
-            {
-                float t = (float)i / sampleRate;
-                float bass = Mathf.Sin(2f * Mathf.PI * 73.42f * t) * 0.28f;
-                float arp = Mathf.Sin(2f * Mathf.PI * 587.33f * t) * 0.10f * Mathf.Exp(-(t % 0.25f) * 15f);
-                float fade = (t < 0.5f) ? (t / 0.5f) : (t > duration - 0.5f ? (duration - t) / 0.5f : 1f);
-                samples[i] = (bass + arp) * fade;
-            }
-
-            AudioClip clip = AudioClip.Create("Procedural_InvestigationMusic", numSamples, 1, sampleRate, false);
-            clip.SetData(samples, 0);
-            return clip;
+            return GenerateWarmChordPad("Procedural_InvestigationMusic", 8.0f, 110.00f, 164.81f, 261.63f, 329.63f);
         }
 
         private AudioClip GenerateProceduralAttackMusic()
         {
-            int sampleRate = 44100;
-            float duration = 4.0f;
-            int numSamples = (int)(sampleRate * duration);
-            float[] samples = new float[numSamples];
-
-            for (int i = 0; i < numSamples; i++)
-            {
-                float t = (float)i / sampleRate;
-                float bass = Mathf.Sign(Mathf.Sin(2f * Mathf.PI * 87.31f * t)) * 0.22f;
-                float pulse = Mathf.Sin(2f * Mathf.PI * 660f * t) * 0.10f * (0.5f + 0.5f * Mathf.Sin(2f * Mathf.PI * 4f * t));
-                float fade = (t < 0.4f) ? (t / 0.4f) : (t > duration - 0.4f ? (duration - t) / 0.4f : 1f);
-                samples[i] = (bass + pulse) * fade;
-            }
-
-            AudioClip clip = AudioClip.Create("Procedural_AttackMusic", numSamples, 1, sampleRate, false);
-            clip.SetData(samples, 0);
-            return clip;
+            return GenerateWarmChordPad("Procedural_AttackMusic", 8.0f, 146.83f, 220.00f, 261.63f, 349.23f);
         }
 
         private AudioClip GenerateProceduralDefenseMusic()
         {
+            return GenerateWarmChordPad("Procedural_DefenseMusic", 8.0f, 196.00f, 246.94f, 293.66f, 369.99f);
+        }
+
+        private static AudioClip GenerateWarmChordPad(string clipName, float duration, float f1, float f2, float f3, float f4)
+        {
             int sampleRate = 44100;
-            float duration = 5.0f;
             int numSamples = (int)(sampleRate * duration);
             float[] samples = new float[numSamples];
+            float p1 = Mathf.Round(f1 * duration) / duration;
+            float p2 = Mathf.Round(f2 * duration) / duration;
+            float p3 = Mathf.Round(f3 * duration) / duration;
+            float p4 = Mathf.Round(f4 * duration) / duration;
 
             for (int i = 0; i < numSamples; i++)
             {
                 float t = (float)i / sampleRate;
-                float brass = Mathf.Sin(2f * Mathf.PI * 261.63f * t) * 0.18f + Mathf.Sin(2f * Mathf.PI * 392f * t) * 0.12f;
-                float chime = Mathf.Sin(2f * Mathf.PI * 1046.5f * t) * 0.08f * Mathf.Exp(-(t % 0.33f) * 10f);
-                float fade = (t < 0.5f) ? (t / 0.5f) : (t > duration - 0.5f ? (duration - t) / 0.5f : 1f);
-                samples[i] = (brass + chime) * fade;
+                float breath = 0.78f + 0.22f * Mathf.Sin(2f * Mathf.PI * (2f / duration) * t);
+                float val =
+                    Mathf.Sin(2f * Mathf.PI * p1 * t) * 0.16f
+                    + Mathf.Sin(2f * Mathf.PI * p2 * t) * 0.11f
+                    + Mathf.Sin(2f * Mathf.PI * p3 * t) * 0.08f
+                    + Mathf.Sin(2f * Mathf.PI * p4 * t) * 0.06f;
+                samples[i] = val * breath;
             }
 
-            AudioClip clip = AudioClip.Create("Procedural_DefenseMusic", numSamples, 1, sampleRate, false);
+            AudioClip clip = AudioClip.Create(clipName, numSamples, 1, sampleRate, false);
             clip.SetData(samples, 0);
             return clip;
         }

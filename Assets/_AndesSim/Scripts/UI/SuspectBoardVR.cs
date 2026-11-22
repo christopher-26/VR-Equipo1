@@ -456,6 +456,7 @@ namespace AndesSim.UI
             // Conectar el adaptador de retícula VR
             WorldSpaceUiGazeButton gazeBtn = btnSelectObj.AddComponent<WorldSpaceUiGazeButton>();
             gazeBtn.ConfigureAudio(audioSource, stampHypothesisSound, null);
+            btnSelectObj.GetComponent<GazeInteractable>()?.ConfigureNarration("Voice_Suspect_HipotesisGuardada");
             btnSelectObj.AddComponent<HolographicCardHover>().Configure(1.045f, 14f);
         }
 
@@ -501,6 +502,17 @@ namespace AndesSim.UI
                 // Enlazar WorldSpaceUiGazeButton para la retícula de Cardboard
                 WorldSpaceUiGazeButton gazeBtn = tabObj.AddComponent<WorldSpaceUiGazeButton>();
                 gazeBtn.ConfigureAudio(audioSource, switchSuspectSound, null);
+                string[] tabVoices =
+                {
+                    "Voice_Suspect_SamuelTorres",
+                    "Voice_Suspect_HugoBenavides",
+                    "Voice_Suspect_CarlaMendoza",
+                    "Voice_Suspect_RenzoAliaga"
+                };
+                if (index < tabVoices.Length)
+                {
+                    tabObj.GetComponent<GazeInteractable>()?.ConfigureNarration(tabVoices[index]);
+                }
                 tabObj.AddComponent<HolographicCardHover>().Configure(1.04f, 14f);
 
                 // Etiquetas internas del botón (Fuente grande y limpia para Cardboard)
@@ -661,6 +673,17 @@ namespace AndesSim.UI
             if (!CanProcessBoardInteraction()) return;
             PlaySound(switchSuspectSound, GenerateTabSwitchTone());
             DisplaySuspect(index);
+            string[] tabVoices =
+            {
+                "Voice_Suspect_SamuelTorres",
+                "Voice_Suspect_HugoBenavides",
+                "Voice_Suspect_CarlaMendoza",
+                "Voice_Suspect_RenzoAliaga"
+            };
+            if (index >= 0 && index < tabVoices.Length)
+            {
+                AndesSim.Audio.AudioManager.I?.PlayNarration(tabVoices[index], true, 1.0f);
+            }
         }
 
         /// <summary>
@@ -673,6 +696,7 @@ namespace AndesSim.UI
 
             SuspectDossierScenario01 suspect = suspects[_selectedSuspectIndex];
             PlaySound(stampHypothesisSound, GenerateHypothesisStampTone());
+            AndesSim.Audio.AudioManager.I?.PlayNarration("Voice_Suspect_HipotesisGuardada", true, 1.0f);
 
             // 1. Guardar en PlayerPrefs
             PlayerPrefs.SetString(PrefKeySelectedSuspect, suspect.id);

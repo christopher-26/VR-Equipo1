@@ -133,6 +133,10 @@ namespace AndesSim.UI
         private readonly Queue<ToastData> _toastQueue = new Queue<ToastData>();
         private bool _isToastActive = false;
         private Coroutine _toastCoroutine;
+        private GameObject _officeBottomHudRoot;
+        private TextMeshProUGUI _officeBottomPhaseText;
+        private TextMeshProUGUI _officeBottomCaptionText;
+        private float _lastHudRefreshTime = -1f;
 
         private void Awake()
         {
@@ -213,6 +217,7 @@ namespace AndesSim.UI
         {
             // Sincronizar reloj regresivo en tiempo real
             UpdateCountdownClock();
+            UpdateOfficeBottomGuideHud();
         }
 
         #region Suscripción a Eventos de Simulación
@@ -225,6 +230,13 @@ namespace AndesSim.UI
                 GameManager.I.OnPhishingSignalRegistered += HandlePhishingSignalRegistered;
                 GameManager.I.OnEvidenceRegistered += HandleEvidenceRegistered;
                 GameManager.I.OnDefenseApplied += HandleDefenseApplied;
+                GameManager.I.OnPhaseProgressUpdated += RefreshOfficeBottomGuideContent;
+            }
+
+            if (AndesSim.Audio.AudioManager.I != null)
+            {
+                AndesSim.Audio.AudioManager.I.OnNarrationStarted += HandleAudioNarrationStarted;
+                AndesSim.Audio.AudioManager.I.OnNarrationStopped += HandleAudioNarrationStopped;
             }
 
             if (ScenarioFlowController.I != null)
@@ -241,6 +253,13 @@ namespace AndesSim.UI
                 GameManager.I.OnPhishingSignalRegistered -= HandlePhishingSignalRegistered;
                 GameManager.I.OnEvidenceRegistered -= HandleEvidenceRegistered;
                 GameManager.I.OnDefenseApplied -= HandleDefenseApplied;
+                GameManager.I.OnPhaseProgressUpdated -= RefreshOfficeBottomGuideContent;
+            }
+
+            if (AndesSim.Audio.AudioManager.I != null)
+            {
+                AndesSim.Audio.AudioManager.I.OnNarrationStarted -= HandleAudioNarrationStarted;
+                AndesSim.Audio.AudioManager.I.OnNarrationStopped -= HandleAudioNarrationStopped;
             }
 
             if (ScenarioFlowController.I != null)
@@ -648,6 +667,115 @@ namespace AndesSim.UI
 
                 AndesTypographyTheme.ApplyTypographyToTree(notificationToastPanel.transform, true, true);
                 notificationToastPanel.SetActive(false);
+            }
+
+            EnsureOfficeBottomGuideHud();
+        }
+
+        private void EnsureOfficeBottomGuideHud()
+        {
+            if (_officeBottomHudRoot != null) return;
+            Transform cam = targetCamera != null ? targetCamera : (Camera.main != null ? Camera.main.transform : null);
+            if (cam == null) return;
+
+            _officeBottomHudRoot = new GameObject("Office_Bottom_PhaseAndCaptionHUD");
+            _officeBottomHudRoot.transform.SetParent(cam, false);
+            _officeBottomHudRoot.transform.localPosition = new Vector3(0f, -0.31f, 0.90f);
+            _officeBottomHudRoot.transform.localRotation = Quaternion.identity;
+
+            Canvas c = _officeBottomHudRoot.AddComponent<Canvas>();
+            c.renderMode = RenderMode.WorldSpace;
+            c.sortingOrder = 4400;
+            RectTransform rt = _officeBottomHudRoot.GetComponent<RectTransform>();
+            rt.sizeDelta = new Vector2(860f, 92f);
+            rt.localScale = new Vector3(0.00068f, 0.00068f, 0.00068f);
+            _officeBottomHudRoot.AddComponent<CanvasScaler>();
+
+            Image bg = _officeBottomHudRoot.AddComponent<Image>();
+            bg.color = new Color(0.012f, 0.032f, 0.062f, 0.90f);
+            bg.raycastTarget = false;
+
+            GameObject topObj = CreateTextObject("Txt_BottomPhases", _officeBottomHudRoot.transform, new Vector2(0f, 20f), new Vector2(830f, 34f));
+            _officeBottomPhaseText = topObj.GetComponent<TextMeshProUGUI>();
+            _officeBottomPhaseText.fontSize = 16.5f;
+            _officeBottomPhaseText.raycastTarget = false;
+
+            GameObject botObj = CreateTextObject("Txt_BottomVoiceCaption", _officeBottomHudRoot.transform, new Vector2(0f, -20f), new Vector2(830f, 38f));
+            _officeBottomCaptionText = botObj.GetComponent<TextMeshProUGUI>();
+            _officeBottomCaptionText.fontSize = 14f;
+            _officeBottomCaptionText.raycastTarget = false;
+
+            AndesTypographyTheme.ApplyTypographyToTree(_officeBottomHudRoot.transform, true, true);
+            RefreshOfficeBottomGuideContent();
+            _officeBottomHudRoot.SetActive(false);
+        }
+
+        private void UpdateOfficeBottomGuideHud()
+        {
+            if (_officeBottomHudRoot == null) EnsureOfficeBottomGuideHud();
+            if (_officeBottomHudRoot == null) return;
+
+            bool anyBlockingModalOpen =
+                (VrStartMenuController.I != null && VrStartMenuController.I.IsMenuVisible) ||
+                (VrInspectionOverlayManager.I != null && VrInspectionOverlayManager.I.IsOpen) ||
+                (EndScenarioPanelUI.I != null && EndScenarioPanelUI.I.IsOpen) ||
+                (CreditsAndEthicsModalUI.I != null && CreditsAndEthicsModalUI.I.IsOpen);
+
+            bool shouldShow = !anyBlockingModalOpen;
+            if (_officeBottomHudRoot.activeSelf != shouldShow)
+            {
+                _officeBottomHudRoot.SetActive(shouldShow);
+                if (shouldShow) RefreshOfficeBottomGuideContent();
+            }
+
+            if (shouldShow && Time.unscaledTime - _lastHudRefreshTime >= 0.9f)
+            {
+                RefreshOfficeBottomGuideContent();
+            }
+        }
+
+        private void RefreshOfficeBottomGuideContent()
+        {
+            _lastHudRefreshTime = Time.unscaledTime;
+            if (_officeBottomPhaseText == null) return;
+
+            SimMode mode = GameManager.I != null ? GameManager.I.mode : SimMode.Ataque;
+            float rem = GameManager.I != null ? GameManager.I.RemainingTime : 180f;
+            int min = Mathf.FloorToInt(rem / 60f);
+            int sec = Mathf.FloorToInt(rem % 60f);
+            bool p1 = GameManager.I != null && GameManager.I.IsPhaseCompleted(mode, 0);
+            bool p2 = GameManager.I != null && GameManager.I.IsPhaseCompleted(mode, 1);
+            bool p3 = GameManager.I != null && GameManager.I.IsPhaseCompleted(mode, 2);
+            int done = (p1 ? 1 : 0) + (p2 ? 1 : 0) + (p3 ? 1 : 0);
+
+            string mColor = mode == SimMode.Defensa ? "#38F28A" : "#FF5A4E";
+            string mName = mode == SimMode.Defensa ? "DEFENSA" : "ATAQUE";
+            string s1 = p1 ? "<color=#38F28A>[✓] PC 1</color>" : "<color=#94A3B8>[○] PC 1</color>";
+            string s2 = p2 ? "<color=#38F28A>[✓] PC 2</color>" : "<color=#94A3B8>[○] PC 2</color>";
+            string s3 = p3 ? "<color=#38F28A>[✓] PC 3</color>" : "<color=#94A3B8>[○] PC 3</color>";
+
+            _officeBottomPhaseText.text =
+                $"<color={mColor}><b>{mName}</b></color> · {min:00}:{sec:00}   |   {s1}   {s2}   {s3}   |   <b>{done}/3</b>";
+
+            if (_officeBottomCaptionText != null && (AndesSim.Audio.AudioManager.I == null || !AndesSim.Audio.AudioManager.I.IsNarrating))
+            {
+                _officeBottomCaptionText.text = "<color=#94A3B8>Toca una PC o aro verde en el piso para abrir su panel paso a paso.</color>";
+            }
+        }
+
+        private void HandleAudioNarrationStarted(string _, string caption)
+        {
+            if (_officeBottomCaptionText != null && !string.IsNullOrEmpty(caption))
+            {
+                _officeBottomCaptionText.text = $"<color=#00E5FF><b>GUIA:</b></color> {caption}";
+            }
+        }
+
+        private void HandleAudioNarrationStopped()
+        {
+            if (_officeBottomCaptionText != null)
+            {
+                _officeBottomCaptionText.text = "<color=#94A3B8>Toca una PC o aro verde en el piso para abrir su panel paso a paso.</color>";
             }
         }
 

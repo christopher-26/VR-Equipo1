@@ -188,22 +188,29 @@ namespace AndesSim.VR
         private void NotifyArrivalNarration(TeleportPoint targetPoint)
         {
             if (targetPoint == null || AndesSim.Audio.AudioManager.I == null) return;
+            if (AndesSim.UI.VrInspectionOverlayManager.I != null && AndesSim.UI.VrInspectionOverlayManager.I.IsOpen) return;
+
+            bool isDefense = GameManager.I != null && GameManager.I.mode == SimMode.Defensa;
             string n = targetPoint.gameObject.name;
             if (n.IndexOf("Tablero", StringComparison.OrdinalIgnoreCase) >= 0)
             {
-                AndesSim.Audio.AudioManager.I.PlayNarration("Voice_19_TableroSospechosos", true, 6.0f);
+                AndesSim.Audio.AudioManager.I.PlayNarration("Voice_19_TableroSospechosos", true, 4.0f);
             }
             else if (n.IndexOf("ConsolaDefensa", StringComparison.OrdinalIgnoreCase) >= 0)
             {
-                AndesSim.Audio.AudioManager.I.PlayNarration("Voice_18_ConsolaDefensaZona", true, 6.0f);
+                AndesSim.Audio.AudioManager.I.PlayNarration("Voice_18_ConsolaDefensaZona", true, 4.0f);
+            }
+            else if (n.IndexOf("Puesto1", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                AndesSim.Audio.AudioManager.I.PlayNarration(isDefense ? "Voice_Def_PC1_Intro" : "Voice_06_CorreoParte1", true, 4.0f);
             }
             else if (n.IndexOf("Puesto2", StringComparison.OrdinalIgnoreCase) >= 0)
             {
-                AndesSim.Audio.AudioManager.I.PlayNarration("Voice_14_TerminalSwift", false, 8.0f);
+                AndesSim.Audio.AudioManager.I.PlayNarration(isDefense ? "Voice_Def_PC2_Intro" : "Voice_14_TerminalSwift", true, 4.0f);
             }
-            else if (n.IndexOf("Puesto3", StringComparison.OrdinalIgnoreCase) >= 0)
+            else if (n.IndexOf("Puesto3", StringComparison.OrdinalIgnoreCase) >= 0 || n.IndexOf("Logs", StringComparison.OrdinalIgnoreCase) >= 0)
             {
-                AndesSim.Audio.AudioManager.I.PlayNarration("Voice_15_ConsolaSiem", false, 8.0f);
+                AndesSim.Audio.AudioManager.I.PlayNarration(isDefense ? "Voice_Def_PC3_Intro" : "Voice_15_ConsolaSiem", true, 4.0f);
             }
         }
 
@@ -243,6 +250,20 @@ namespace AndesSim.VR
             if (targetForward.sqrMagnitude > 0.001f)
             {
                 transform.rotation = Quaternion.LookRotation(targetForward.normalized, Vector3.up);
+            }
+
+            // Al llegar a una estación o tablero, alinear la cámara hija hacia el frente sin heredar giros previos.
+            if (playerCamera != null && playerCamera != transform && !UnityEngine.XR.XRSettings.isDeviceActive)
+            {
+                EditorVrCameraSimulator sim = playerCamera.GetComponent<EditorVrCameraSimulator>();
+                if (sim != null)
+                {
+                    sim.ResetViewAngles();
+                }
+                else
+                {
+                    playerCamera.localRotation = Quaternion.identity;
+                }
             }
         }
 

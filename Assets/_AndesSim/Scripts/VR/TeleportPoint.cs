@@ -110,6 +110,18 @@ namespace AndesSim.VR
                 labelField.SetValue(_gazeInteractable, $"Ir a {pointName}");
             }
 
+            string objName = gameObject.name;
+            string tpHoverVoice = "Voice_Prop_Teleport";
+            if (objName.IndexOf("Puesto1", StringComparison.OrdinalIgnoreCase) >= 0 || objName.IndexOf("01", StringComparison.OrdinalIgnoreCase) >= 0)
+                tpHoverVoice = "Voice_Hover_QuickTp_PC1";
+            else if (objName.IndexOf("Puesto2", StringComparison.OrdinalIgnoreCase) >= 0 || objName.IndexOf("02", StringComparison.OrdinalIgnoreCase) >= 0)
+                tpHoverVoice = "Voice_Hover_QuickTp_PC2";
+            else if (objName.IndexOf("Puesto3", StringComparison.OrdinalIgnoreCase) >= 0 || objName.IndexOf("03", StringComparison.OrdinalIgnoreCase) >= 0)
+                tpHoverVoice = "Voice_Hover_QuickTp_PC3";
+            else if (objName.IndexOf("Tablero", StringComparison.OrdinalIgnoreCase) >= 0)
+                tpHoverVoice = "Voice_Hover_QuickTp_Tablero";
+            _gazeInteractable.ConfigureNarration(tpHoverVoice);
+
             // Suscribir eventos
             _gazeInteractable.onClick.RemoveListener(ExecuteTeleport);
             _gazeInteractable.onClick.AddListener(ExecuteTeleport);

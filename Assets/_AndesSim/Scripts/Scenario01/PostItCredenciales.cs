@@ -170,6 +170,8 @@ namespace AndesSim.Scenario01
                 _gazeInteractable.interactableLabel = _isMfaActive
                     ? "Token MFA"
                     : "Post-It: Claves";
+                string voiceKey = _isMfaActive ? "Voice_Prop_TokenMfa" : "Voice_13_PostItEvidencia";
+                _gazeInteractable.ConfigureNarration(voiceKey, voiceKey);
             }
         }
 

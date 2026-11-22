@@ -69,6 +69,10 @@ namespace AndesSim.VR
         private readonly RaycastHit[] _raycastHitBuffer = new RaycastHit[24];
         private float _clickPulseTimer = 0f;
         private const float ClickPulseDuration = 0.24f;
+        private bool _trackingTouchTap = false;
+        private Vector2 _touchTapDownPos;
+        private float _touchTapMaxDrag = 0f;
+        private const float TouchTapMaxDragPx = 28f;
 
         public GazeInteractable CurrentTarget => _currentInteractable;
         public bool IsHittingInteractable => _isHittingInteractable;
@@ -88,6 +92,10 @@ namespace AndesSim.VR
         {
             _activeInstance = this;
             _playerCamera = GetComponent<Camera>();
+            if (_playerCamera != null && !UnityEngine.XR.XRSettings.isDeviceActive)
+            {
+                _playerCamera.rect = new Rect(0f, 0f, 1f, 1f);
+            }
 
             // Configurar máscara de capa "Interactive"
             int layerId = LayerMask.NameToLayer(InteractiveLayerName);
@@ -155,16 +163,26 @@ namespace AndesSim.VR
                 _raycastHitBuffer[j + 1] = key;
             }
 
-            bool overlayOnly = VrInspectionOverlayManager.I != null && VrInspectionOverlayManager.I.IsOpen;
+            bool restrictToCredits = CreditsAndEthicsModalUI.I != null && CreditsAndEthicsModalUI.I.IsOpen;
+            bool restrictToEndPanel = !restrictToCredits && EndScenarioPanelUI.I != null && EndScenarioPanelUI.I.IsOpen;
+            bool overlayOnly = !restrictToCredits && !restrictToEndPanel && VrInspectionOverlayManager.I != null && VrInspectionOverlayManager.I.IsOpen;
 
             for (int i = 0; i < hitCount; i++)
             {
                 RaycastHit candidate = _raycastHitBuffer[i];
                 if (candidate.collider == null) continue;
 
+                if (restrictToCredits && !CreditsAndEthicsModalUI.I.IsModalTransform(candidate.collider.transform))
+                {
+                    continue;
+                }
+                if (restrictToEndPanel && !EndScenarioPanelUI.I.IsPanelTransform(candidate.collider.transform))
+                {
+                    continue;
+                }
                 if (overlayOnly && !VrInspectionOverlayManager.I.IsOverlayTransform(candidate.collider.transform))
                 {
-                    // Cuando el HUD de PC está abierto, ignorar colisiones de mobiliario/monitores/otros interactables
+                    // Cuando un modal/HUD está abierto, ignorar por completo colisionadores detrás del panel.
                     continue;
                 }
 
@@ -235,12 +253,13 @@ namespace AndesSim.VR
         }
 
         /// <summary>
-        /// Detecta si el jugador toca la pantalla o pulsa el disparador de Cardboard.
-        /// Compatible con New Input System e Input Manager legacy.
+        /// Detecta clics de mouse, toque limpio (tap sin arrastre de cámara) o tecla Enter.
+        /// En pantalla táctil diferencia entre deslizar el dedo para mirar alrededor y tocar para interactuar.
         /// </summary>
         private void HandleInputTrigger()
         {
             bool isTriggered = false;
+            bool isTouchTap = false;
             Vector2 screenPos = new Vector2(Screen.width * 0.5f, Screen.height * 0.5f);
             bool hasPointerPos = false;
 
@@ -251,13 +270,48 @@ namespace AndesSim.VR
                 screenPos = Mouse.current.position.ReadValue();
                 hasPointerPos = true;
             }
-            if (Touchscreen.current != null && Touchscreen.current.primaryTouch.press.wasPressedThisFrame)
+            if (Touchscreen.current != null)
             {
-                isTriggered = true;
-                screenPos = Touchscreen.current.primaryTouch.position.ReadValue();
-                hasPointerPos = true;
+                var primary = Touchscreen.current.primaryTouch;
+                var phase = primary.phase.ReadValue();
+                Vector2 touchPos = primary.position.ReadValue();
+
+                if (primary.press.wasPressedThisFrame || phase == UnityEngine.InputSystem.TouchPhase.Began)
+                {
+                    _trackingTouchTap = true;
+                    _touchTapDownPos = touchPos;
+                    _touchTapMaxDrag = 0f;
+                }
+
+                if (_trackingTouchTap && primary.press.isPressed)
+                {
+                    float dragDist = Vector2.Distance(touchPos, _touchTapDownPos);
+                    if (dragDist > _touchTapMaxDrag) _touchTapMaxDrag = dragDist;
+                }
+
+                if (_trackingTouchTap && (primary.press.wasReleasedThisFrame || phase == UnityEngine.InputSystem.TouchPhase.Ended))
+                {
+                    float finalDist = Vector2.Distance(touchPos, _touchTapDownPos);
+                    if (finalDist > _touchTapMaxDrag) _touchTapMaxDrag = finalDist;
+
+                    if (_touchTapMaxDrag <= TouchTapMaxDragPx)
+                    {
+                        isTriggered = true;
+                        isTouchTap = true;
+                        screenPos = touchPos;
+                        hasPointerPos = true;
+                    }
+                    _trackingTouchTap = false;
+                }
+                else if (phase == UnityEngine.InputSystem.TouchPhase.Canceled)
+                {
+                    _trackingTouchTap = false;
+                }
             }
-            if (Pointer.current != null && Pointer.current.press.wasPressedThisFrame)
+            if (Pointer.current != null &&
+                !(Pointer.current is Touchscreen) &&
+                !(Pointer.current is Mouse) &&
+                Pointer.current.press.wasPressedThisFrame)
             {
                 isTriggered = true;
                 screenPos = Pointer.current.position.ReadValue();
@@ -278,11 +332,38 @@ namespace AndesSim.VR
                     screenPos = Input.mousePosition;
                     hasPointerPos = true;
                 }
-                if (Input.touchCount > 0 && Input.GetTouch(0).phase == UnityEngine.TouchPhase.Began)
+                if (Input.touchCount > 0)
                 {
-                    isTriggered = true;
-                    screenPos = Input.GetTouch(0).position;
-                    hasPointerPos = true;
+                    Touch t = Input.GetTouch(0);
+                    if (t.phase == UnityEngine.TouchPhase.Began)
+                    {
+                        _trackingTouchTap = true;
+                        _touchTapDownPos = t.position;
+                        _touchTapMaxDrag = 0f;
+                    }
+                    else if (_trackingTouchTap && (t.phase == UnityEngine.TouchPhase.Moved || t.phase == UnityEngine.TouchPhase.Stationary))
+                    {
+                        float dragDist = Vector2.Distance(t.position, _touchTapDownPos);
+                        if (dragDist > _touchTapMaxDrag) _touchTapMaxDrag = dragDist;
+                    }
+                    else if (_trackingTouchTap && t.phase == UnityEngine.TouchPhase.Ended)
+                    {
+                        float finalDist = Vector2.Distance(t.position, _touchTapDownPos);
+                        if (finalDist > _touchTapMaxDrag) _touchTapMaxDrag = finalDist;
+
+                        if (_touchTapMaxDrag <= TouchTapMaxDragPx)
+                        {
+                            isTriggered = true;
+                            isTouchTap = true;
+                            screenPos = t.position;
+                            hasPointerPos = true;
+                        }
+                        _trackingTouchTap = false;
+                    }
+                    else if (t.phase == UnityEngine.TouchPhase.Canceled)
+                    {
+                        _trackingTouchTap = false;
+                    }
                 }
                 if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter))
                 {
@@ -294,7 +375,19 @@ namespace AndesSim.VR
 
             if (!isTriggered) return;
 
-            // 1. Si la retícula central ya enfoca un interactuable:
+            // En toque móvil: si tocó directamente un botón/objeto en pantalla, activarlo; si tocó espacio libre, activar la retícula central.
+            if (isTouchTap && hasPointerPos && _playerCamera != null)
+            {
+                Ray tapRay = _playerCamera.ScreenPointToRay(screenPos);
+                if (TryRaycastInteractive(tapRay, out _, out GazeInteractable directTarget) && directTarget != null)
+                {
+                    Debug.Log($"{LogPrefix} Tap directo sobre '{directTarget.InteractableLabel}'.");
+                    directTarget.OnPointerClick();
+                    return;
+                }
+            }
+
+            // 1. Si la retícula central enfoca un interactuable:
             if (_currentInteractable != null)
             {
                 Debug.Log($"{LogPrefix} Input manual detectado sobre '{_currentInteractable.InteractableLabel}'.");
@@ -302,13 +395,13 @@ namespace AndesSim.VR
                 return;
             }
 
-            // 2. Si el jugador tocó o hizo clic en la pantalla en otra posición (pantalla táctil o Editor):
+            // 2. Fallback por clic en otra posición de pantalla (Editor):
             if (hasPointerPos && _playerCamera != null)
             {
                 Ray pointerRay = _playerCamera.ScreenPointToRay(screenPos);
                 if (TryRaycastInteractive(pointerRay, out RaycastHit hit, out GazeInteractable interactable) && interactable != null)
                 {
-                    Debug.Log($"{LogPrefix} Clic táctil directo sobre '{interactable.InteractableLabel}'.");
+                    Debug.Log($"{LogPrefix} Clic directo sobre '{interactable.InteractableLabel}'.");
                     interactable.OnPointerClick();
                 }
             }
@@ -395,10 +488,20 @@ namespace AndesSim.VR
             }
             else
             {
-                // Posición de reposo: proyectar sobre el HUD si está abierto para no desaparecer detrás del panel
+                // Posición de reposo: proyectar sobre el panel modal activo si está abierto para no desaparecer detrás
                 float idleDistance = defaultDistance;
-                if (VrInspectionOverlayManager.I != null &&
-                    VrInspectionOverlayManager.I.TryRaycastOverlayPlane(centerRay, out float overlayDist))
+                if (CreditsAndEthicsModalUI.I != null &&
+                    CreditsAndEthicsModalUI.I.TryRaycastModalPlane(centerRay, out float creditsDist))
+                {
+                    idleDistance = Mathf.Max(0.12f, creditsDist - 0.03f);
+                }
+                else if (EndScenarioPanelUI.I != null &&
+                         EndScenarioPanelUI.I.TryRaycastPanelPlane(centerRay, out float endDist))
+                {
+                    idleDistance = Mathf.Max(0.12f, endDist - 0.03f);
+                }
+                else if (VrInspectionOverlayManager.I != null &&
+                         VrInspectionOverlayManager.I.TryRaycastOverlayPlane(centerRay, out float overlayDist))
                 {
                     idleDistance = Mathf.Max(0.12f, overlayDist - 0.03f);
                 }

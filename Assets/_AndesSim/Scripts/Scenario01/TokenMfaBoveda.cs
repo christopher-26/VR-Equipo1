@@ -115,6 +115,7 @@ namespace AndesSim.Scenario01
             }
             _gazeInteractable.onClick.RemoveListener(InspectTokenDevice);
             _gazeInteractable.onClick.AddListener(InspectTokenDevice);
+            _gazeInteractable.ConfigureNarration("Voice_Prop_TokenMfa", "Voice_Prop_TokenMfa");
 
             if (serviceLabelText != null)
             {

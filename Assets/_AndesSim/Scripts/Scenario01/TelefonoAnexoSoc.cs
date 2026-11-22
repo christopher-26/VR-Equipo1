@@ -106,6 +106,7 @@ namespace AndesSim.Scenario01
                 _gazeInteractable = gameObject.AddComponent<GazeInteractable>();
             }
             _gazeInteractable.interactableLabel = "Telefono SOC (4040)";
+            _gazeInteractable.ConfigureNarration("Voice_Prop_TelefonoSoc", "Voice_Prop_TelefonoSoc");
             _gazeInteractable.onClick.RemoveListener(StartSocReportCall);
             _gazeInteractable.onClick.AddListener(StartSocReportCall);
 

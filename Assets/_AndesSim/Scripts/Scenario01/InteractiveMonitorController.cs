@@ -116,6 +116,10 @@ namespace AndesSim.Scenario01
             {
                 _gazeInteractable.interactableLabel = $"Inspeccionar {monitorId}";
                 _gazeInteractable.dwellTime = 1.1f;
+                string hoverVoice = monitorId.Contains("02")
+                    ? "Voice_Hover_QuickTp_PC2"
+                    : (monitorId.Contains("03") ? "Voice_Hover_QuickTp_PC3" : "Voice_Hover_QuickTp_PC1");
+                _gazeInteractable.ConfigureNarration(hoverVoice);
                 _gazeInteractable.onClick.AddListener(OnMonitorClicked);
             }
 

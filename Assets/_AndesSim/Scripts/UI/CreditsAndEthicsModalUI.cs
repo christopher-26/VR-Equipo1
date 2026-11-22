@@ -65,6 +65,8 @@ namespace AndesSim.UI
         private bool _isOpen = false;
         private bool _isTransitioning = false;
         private Coroutine _fadeCoroutine;
+        private BoxCollider _modalBackplateCollider;
+        private Vector3 _anchorForward = Vector3.forward;
 
         public bool IsOpen => _isOpen;
         public bool IsTransitionBusy => _isTransitioning;
@@ -183,13 +185,17 @@ namespace AndesSim.UI
                 Destroy(transform.GetChild(i).gameObject);
             }
 
-            // Fondo general del modal (sin levitación ni rebotes)
-            GameObject bgObj = CreateUiPanel("Modal_Fondo", transform, Vector2.zero, new Vector2(960f, 650f), AndesTypographyTheme.BgVoidNavy);
+            // Fondo general del modal (100% opaco sin superposiciones ni levitación)
+            GameObject bgObj = CreateUiPanel("Modal_Fondo", transform, Vector2.zero, new Vector2(960f, 650f), new Color(0.010f, 0.028f, 0.048f, 1.0f));
             AddUiBorder(bgObj, HexToColor(ColorGreenCode, 0.85f), 2.5f);
+            _modalBackplateCollider = bgObj.AddComponent<BoxCollider>();
+            _modalBackplateCollider.size = new Vector3(960f, 650f, 12f);
+            _modalBackplateCollider.center = new Vector3(0f, 0f, 16f);
+            _modalBackplateCollider.isTrigger = true;
             modalRootPanel = bgObj;
 
             // Barra de Cabecera
-            GameObject headerObj = CreateUiPanel("Header_Bar", bgObj.transform, new Vector2(0f, 270f), new Vector2(910f, 76f), HexToColor(ColorCardBg, 0.95f));
+            GameObject headerObj = CreateUiPanel("Header_Bar", bgObj.transform, new Vector2(0f, 270f), new Vector2(910f, 76f), HexToColor(ColorCardBg, 0.98f));
             AddUiBorder(headerObj, HexToColor(ColorGreenCode, 0.45f), 1.5f);
 
             titleText = CreateTmpText("TitleText", headerObj.transform, new Vector2(-95f, 0f), new Vector2(680f, 64f),
@@ -205,28 +211,29 @@ namespace AndesSim.UI
 
             WorldSpaceUiGazeButton gazeClose = btnCloseObj.AddComponent<WorldSpaceUiGazeButton>();
             gazeClose.ConfigureAudio(audioSource, closeModalSound, null);
+            btnCloseObj.GetComponent<GazeInteractable>()?.ConfigureNarration("Voice_Btn_CerrarCreditos");
             btnCloseObj.AddComponent<HolographicCardHover>().Configure(1.045f, 14f);
 
             // Bloque 1: Equipo 1 y Roles
-            GameObject rolesPanel = CreateUiPanel("Panel_Roles", bgObj.transform, new Vector2(0f, 145f), new Vector2(910f, 140f), HexToColor(ColorCardBg, 0.90f));
+            GameObject rolesPanel = CreateUiPanel("Panel_Roles", bgObj.transform, new Vector2(0f, 145f), new Vector2(910f, 140f), HexToColor(ColorCardBg, 0.96f));
             AddUiBorder(rolesPanel, HexToColor(ColorGreenCode, 0.40f), 1.5f);
 
-            teamRolesText = CreateTmpText("TeamRolesText", rolesPanel.transform, Vector2.zero, new Vector2(870f, 124f),
-                "Cargando roles...", 18f, TextAlignmentOptions.Left, HexToColor(ColorTextLight));
+            teamRolesText = CreateTmpText("TeamRolesText", rolesPanel.transform, Vector2.zero, new Vector2(860f, 122f),
+                "Cargando roles...", 16.5f, TextAlignmentOptions.Left, HexToColor(ColorTextLight));
 
             // Bloque 2: Recursos y Herramientas
-            GameObject aiPanel = CreateUiPanel("Panel_Recursos_IA", bgObj.transform, new Vector2(0f, -5f), new Vector2(910f, 130f), HexToColor(ColorCardBg, 0.90f));
+            GameObject aiPanel = CreateUiPanel("Panel_Recursos_IA", bgObj.transform, new Vector2(0f, -5f), new Vector2(910f, 130f), HexToColor(ColorCardBg, 0.96f));
             AddUiBorder(aiPanel, HexToColor(ColorAmberWarning, 0.45f), 1.5f);
 
-            attributionAiText = CreateTmpText("AttributionAiText", aiPanel.transform, Vector2.zero, new Vector2(870f, 114f),
-                "Cargando recursos...", 18f, TextAlignmentOptions.Left, HexToColor(ColorTextLight));
+            attributionAiText = CreateTmpText("AttributionAiText", aiPanel.transform, Vector2.zero, new Vector2(860f, 112f),
+                "Cargando recursos...", 16.5f, TextAlignmentOptions.Left, HexToColor(ColorTextLight));
 
             // Bloque 3: Marco Ético y Legal
-            GameObject ethicsPanel = CreateUiPanel("Panel_Marco_Legal", bgObj.transform, new Vector2(0f, -155f), new Vector2(910f, 136f), HexToColor(ColorCardBg, 0.90f));
+            GameObject ethicsPanel = CreateUiPanel("Panel_Marco_Legal", bgObj.transform, new Vector2(0f, -155f), new Vector2(910f, 136f), HexToColor(ColorCardBg, 0.96f));
             AddUiBorder(ethicsPanel, HexToColor(ColorAlertRed, 0.45f), 1.5f);
 
-            legalEthicsText = CreateTmpText("LegalEthicsText", ethicsPanel.transform, Vector2.zero, new Vector2(870f, 120f),
-                "Cargando marco legal...", 18f, TextAlignmentOptions.Left, HexToColor(ColorTextLight));
+            legalEthicsText = CreateTmpText("LegalEthicsText", ethicsPanel.transform, Vector2.zero, new Vector2(860f, 118f),
+                "Cargando marco legal...", 16.5f, TextAlignmentOptions.Left, HexToColor(ColorTextLight));
 
             // Botón Inferior de Retorno
             GameObject btnReturnObj = CreateUiPanel("Btn_Volver_Simulacion", bgObj.transform, new Vector2(0f, -268f), new Vector2(460f, 58f), HexToColor(ColorGreenCode, 0.94f));
@@ -239,6 +246,7 @@ namespace AndesSim.UI
 
             WorldSpaceUiGazeButton gazeReturn = btnReturnObj.AddComponent<WorldSpaceUiGazeButton>();
             gazeReturn.ConfigureAudio(audioSource, closeModalSound, null);
+            btnReturnObj.GetComponent<GazeInteractable>()?.ConfigureNarration("Voice_Btn_CerrarCreditos");
             btnReturnObj.AddComponent<HolographicCardHover>().Configure(1.045f, 14f);
 
             AndesTypographyTheme.ApplyTypographyToTree(transform, true, true);
@@ -270,6 +278,8 @@ namespace AndesSim.UI
             _isTransitioning = true;
             gameObject.SetActive(true);
             PositionModalInFrontOfPlayer();
+            Transform cam = targetCamera != null ? targetCamera : (Camera.main != null ? Camera.main.transform : null);
+            VrSceneObstructionHelper.PushScope(transform, cam, transform.position, _anchorForward);
             AndesTypographyTheme.ApplyTypographyToTree(transform, true, true);
 
             if (modalRootPanel != null)
@@ -281,6 +291,8 @@ namespace AndesSim.UI
 
             SetModalControlsInteractable(false);
             PlaySound(openModalSound, GenerateOpenTone());
+            AndesSim.Audio.AudioManager.I?.SuppressHoverNarrationFor(2.0f);
+            AndesSim.Audio.AudioManager.I?.PlayNarration("Voice_Btn_CreditosEtica", true, 1.5f);
 
             if (_fadeCoroutine != null) StopCoroutine(_fadeCoroutine);
             _fadeCoroutine = StartCoroutine(FadeRoutine(0f, 1f, fadeDuration, () =>
@@ -289,11 +301,11 @@ namespace AndesSim.UI
                 SetModalControlsInteractable(true);
             }));
 
-            Debug.Log($"{LogPrefix} <color=#38F28A>Modal de Créditos y Marco Ético abierto en World Space.</color>");
+            Debug.Log($"{LogPrefix} <color=#38F28A>Modal de Créditos y Marco Ético abierto sin superposiciones.</color>");
         }
 
         /// <summary>
-        /// Cierra el modal de créditos y desactiva la visualización tras completar el fundido.
+        /// Cierra el modal de créditos y restaura la vista anterior tras completar el fundido.
         /// </summary>
         public void CloseModal()
         {
@@ -303,6 +315,7 @@ namespace AndesSim.UI
             SetModalControlsInteractable(false);
 
             PlaySound(closeModalSound, GenerateCloseTone());
+            AndesSim.Audio.AudioManager.I?.PlayNarration("Voice_Btn_CerrarCreditos", true, 1.0f);
 
             if (_fadeCoroutine != null) StopCoroutine(_fadeCoroutine);
             _fadeCoroutine = StartCoroutine(FadeRoutine(canvasGroup != null ? canvasGroup.alpha : 1f, 0f, Mathf.Min(fadeDuration, 0.18f), () =>
@@ -311,10 +324,27 @@ namespace AndesSim.UI
                 {
                     modalRootPanel.SetActive(false);
                 }
+                VrSceneObstructionHelper.PopScope(transform);
                 _isTransitioning = false;
             }));
 
             Debug.Log($"{LogPrefix} Modal de Créditos y Marco Ético cerrado.");
+        }
+
+        private void OnDisable()
+        {
+            if (_isOpen)
+            {
+                _isOpen = false;
+                _isTransitioning = false;
+                VrSceneObstructionHelper.PopScope(transform);
+            }
+        }
+
+        private void OnDestroy()
+        {
+            if (I == this) I = null;
+            VrSceneObstructionHelper.PopScope(transform);
         }
 
         private void SetModalControlsInteractable(bool interactable)
@@ -343,32 +373,57 @@ namespace AndesSim.UI
             else OpenModal();
         }
 
+        public bool IsModalTransform(Transform t)
+        {
+            return t != null && (t == transform || t.IsChildOf(transform));
+        }
+
+        public bool TryRaycastModalPlane(Ray ray, out float distance)
+        {
+            distance = 0f;
+            if (!_isOpen || modalRootPanel == null || !modalRootPanel.activeInHierarchy) return false;
+
+            if (_modalBackplateCollider != null && _modalBackplateCollider.enabled &&
+                _modalBackplateCollider.Raycast(ray, out RaycastHit hit, 5f))
+            {
+                distance = hit.distance;
+                return true;
+            }
+
+            Plane panelPlane = new Plane(-transform.forward, transform.position);
+            if (panelPlane.Raycast(ray, out float planeDist) && planeDist > 0.08f && planeDist < 5f)
+            {
+                distance = planeDist;
+                return true;
+            }
+            return false;
+        }
+
         private void PositionModalInFrontOfPlayer()
         {
             Transform cam = targetCamera != null ? targetCamera : (Camera.main != null ? Camera.main.transform : null);
             if (cam == null) return;
 
-            Vector3 forward = cam.forward;
-            forward.y = 0f;
-            if (forward.sqrMagnitude < 0.01f) forward = Vector3.forward;
-            forward.Normalize();
+            Vector3 flatForward = new Vector3(cam.forward.x, 0f, cam.forward.z);
+            if (flatForward.sqrMagnitude < 0.001f) flatForward = Vector3.forward;
+            flatForward.Normalize();
 
-            float desiredDist = Mathf.Clamp(spawnDistanceInFront, 0.62f, 0.88f);
-            if (Physics.Raycast(cam.position, forward, out RaycastHit hit, desiredDist + 0.25f, ~0, QueryTriggerInteraction.Ignore))
-            {
-                desiredDist = Mathf.Clamp(hit.distance - 0.18f, 0.56f, desiredDist);
-            }
+            float downPitchDeg = -Mathf.Asin(Mathf.Clamp(cam.forward.y, -0.99f, 0.99f)) * Mathf.Rad2Deg;
+            float clampedPitchDeg = Mathf.Clamp(downPitchDeg, -4f, 10f);
+            _anchorForward = (Quaternion.LookRotation(flatForward, Vector3.up) * Quaternion.Euler(clampedPitchDeg, 0f, 0f) * Vector3.forward).normalized;
+
+            float baseDist = spawnDistanceInFront > 1.25f ? 0.74f : spawnDistanceInFront;
+            float desiredDist = Mathf.Clamp(baseDist, 0.64f, 0.82f);
 
             RectTransform rootRect = GetComponent<RectTransform>();
             if (rootRect != null)
             {
-                float dynamicScale = desiredDist * 0.00086f;
+                float dynamicScale = desiredDist * 0.00084f;
                 rootRect.localScale = new Vector3(dynamicScale, dynamicScale, dynamicScale);
             }
 
-            Vector3 targetPos = cam.position + (forward * desiredDist) + (Vector3.up * -0.04f);
-            transform.position = targetPos;
-            transform.rotation = Quaternion.LookRotation(forward, Vector3.up);
+            transform.position = cam.position + (_anchorForward * desiredDist);
+            transform.rotation = Quaternion.LookRotation(_anchorForward, Vector3.up);
         }
 
         private IEnumerator FadeRoutine(float fromAlpha, float toAlpha, float duration, Action onComplete = null)

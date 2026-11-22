@@ -1,442 +1,655 @@
+"""ANDES-SIM Studio-Quality Music & Office Audio Generator (NumPy DSP).
+
+Generates seamless, crack-free, warm polyphonic background music tracks and
+a clean, noise-free office room cushion without white/pink static or aliasing.
+"""
+
 import math
+import os
+import random
+import re
 import struct
 import wave
-import random
-import os
+
+import numpy as np
 
 SAMPLE_RATE = 44100
 
-def write_wav(filename, samples, num_channels=2, sample_rate=SAMPLE_RATE):
-    """Writes floating point samples (-1.0 to 1.0) to a 16-bit PCM WAV file."""
+
+def note_freq(name: str) -> float:
+    """Convert scientific pitch notation (e.g. 'C4', 'F#3', 'Bb2') to Hz."""
+    m = re.fullmatch(r"([A-Ga-g])([#b]?)(-?\d+)", name.strip())
+    if not m:
+        raise ValueError(f"Invalid note name: {name}")
+    letter, accidental, octave_str = m.groups()
+    semitones = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}[letter.upper()]
+    if accidental == "#":
+        semitones += 1
+    elif accidental == "b":
+        semitones -= 1
+    midi = (int(octave_str) + 1) * 12 + semitones
+    return 440.0 * (2.0 ** ((midi - 69) / 12.0))
+
+
+def write_wav_float(filename: str, stereo_or_mono: np.ndarray, sample_rate: int = SAMPLE_RATE):
+    """Write shape (2, N) stereo or (N,) mono float buffer [-1..1] to 16-bit PCM WAV."""
     os.makedirs(os.path.dirname(filename), exist_ok=True)
-    with wave.open(filename, 'wb') as wav_file:
-        wav_file.setnchannels(num_channels)
-        wav_file.setsampwidth(2) # 16 bits = 2 bytes
-        wav_file.setframerate(sample_rate)
-        
-        raw_data = bytearray()
-        for s in samples:
-            # Clamp to [-1.0, 1.0]
-            val = max(-1.0, min(1.0, s))
-            int_val = int(val * 32767.0)
-            raw_data.extend(struct.pack('<h', int_val))
-        wav_file.writeframes(raw_data)
-    print(f"Generated: {filename} ({len(samples) // (num_channels * sample_rate):.1f}s)")
+    arr = np.asarray(stereo_or_mono, dtype=np.float64)
+    if arr.ndim == 2:
+        num_channels = arr.shape[0]
+        frames = arr.shape[1]
+        interleaved = arr.T.reshape(-1)
+    else:
+        num_channels = 1
+        frames = arr.shape[0]
+        interleaved = arr
 
-def adsr(t, duration, a=0.05, d=0.1, s=0.7, r=0.2):
-    """ADSR envelope generator."""
-    if t < 0 or t > duration:
-        return 0.0
-    if t < a:
-        return t / a if a > 0 else 1.0
-    t -= a
-    if t < d:
-        return 1.0 - (1.0 - s) * (t / d) if d > 0 else s
-    rel_start = duration - r
-    if t < (rel_start - a - d):
-        return s
-    # Release phase
-    t_rel = t - (rel_start - a - d)
-    return s * max(0.0, 1.0 - t_rel / r) if r > 0 else 0.0
+    clipped = np.clip(interleaved, -1.0, 1.0)
+    pcm = np.round(clipped * 32767.0).astype("<i2")
 
-def synth_sine(freq, t, phase=0.0):
-    return math.sin(2.0 * math.pi * freq * t + phase)
+    with wave.open(filename, "wb") as wf:
+        wf.setnchannels(num_channels)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm.tobytes())
 
-def synth_saw(freq, t, harmonics=6):
-    """Band-limited saw wave."""
-    val = 0.0
-    for h in range(1, harmonics + 1):
-        val += (math.sin(2.0 * math.pi * freq * h * t) / h)
-    return val * (2.0 / math.pi)
+    dur = frames / float(sample_rate)
+    pk = float(np.max(np.abs(clipped)))
+    rms = float(np.sqrt(np.mean(clipped ** 2)))
+    if arr.ndim == 2:
+        seam_jump = float(np.max(np.abs(arr[:, -1] - arr[:, 0])))
+    else:
+        seam_jump = float(abs(arr[-1] - arr[0]))
+    print(f"Generated: {filename} | {num_channels}ch {sample_rate}Hz {dur:.2f}s peak={pk:.3f} rms={rms:.3f} seam_diff={seam_jump:.6f}")
 
-def synth_pulse(freq, t, duty=0.3, harmonics=6):
-    """Pulse wave."""
-    val = 0.0
-    for h in range(1, harmonics + 1):
-        amp = math.sin(h * math.pi * duty) / h
-        val += math.sin(2.0 * math.pi * freq * h * t) * amp
-    return val * 1.5
 
-# Note to frequency helper
-NOTE_MAP = {
-    'C2': 65.41, 'D2': 73.42, 'Eb2': 77.78, 'E2': 82.41, 'F2': 87.31, 'G2': 98.00, 'A2': 110.00, 'Bb2': 116.54, 'B2': 123.47,
-    'C3': 130.81, 'D3': 146.83, 'Eb3': 155.56, 'E3': 164.81, 'F3': 174.61, 'G3': 196.00, 'A3': 220.00, 'Bb3': 233.08, 'B3': 246.94,
-    'C4': 261.63, 'D4': 293.66, 'Eb4': 311.13, 'E4': 329.63, 'F4': 349.23, 'G4': 392.00, 'A4': 440.00, 'Bb4': 466.16, 'B4': 493.88,
-    'C5': 523.25, 'D5': 587.33, 'Eb5': 622.25, 'E5': 659.25, 'F5': 698.46, 'G5': 783.99, 'A5': 880.00, 'Bb5': 932.33, 'B5': 987.77,
-    'C6': 1046.50
-}
+def _circular_add(mix: np.ndarray, start_sec: float, stereo_note: np.ndarray):
+    """Add stereo note buffer (2, M) into periodic circular buffer mix (2, N)."""
+    n_total = mix.shape[1]
+    n_note = stereo_note.shape[1]
+    if n_note == 0:
+        return
+    start_frame = int(round(start_sec * SAMPLE_RATE)) % n_total
+    if n_note >= n_total:
+        stereo_note = stereo_note[:, :n_total]
+        n_note = n_total
+    end_frame = start_frame + n_note
+    if end_frame <= n_total:
+        mix[:, start_frame:end_frame] += stereo_note
+    else:
+        first = n_total - start_frame
+        mix[:, start_frame:n_total] += stereo_note[:, :first]
+        mix[:, :n_note - first] += stereo_note[:, first:]
 
-def generate_investigation_music(out_path):
-    """Generate 32s loopable Cyber Investigation Theme (D minor)."""
+
+def _pan_gains(pan: float):
+    """Equal-power stereo panning (-1 left .. +1 right)."""
+    p = max(-1.0, min(1.0, pan))
+    angle = (p + 1.0) * 0.25 * math.pi
+    return math.cos(angle), math.sin(angle)
+
+
+def _soft_tail_window(n: int, attack_s: float = 0.008, release_s: float = 0.06) -> np.ndarray:
+    """Guarantee exact zero amplitude at start and end frames of any note buffer."""
+    env = np.ones(n, dtype=np.float64)
+    a_frames = min(n // 2, max(2, int(attack_s * SAMPLE_RATE)))
+    r_frames = min(n - a_frames, max(2, int(release_s * SAMPLE_RATE)))
+    if a_frames > 0:
+        t_a = np.linspace(0.0, math.pi * 0.5, a_frames, endpoint=True)
+        env[:a_frames] *= np.sin(t_a) ** 2
+    if r_frames > 0:
+        t_r = np.linspace(0.0, math.pi * 0.5, r_frames, endpoint=True)
+        env[n - r_frames:] *= np.cos(t_r) ** 2
+    env[0] = 0.0
+    env[-1] = 0.0
+    return env
+
+
+def add_rhodes_note(mix: np.ndarray, start_s: float, pitch: str, dur_s: float, vel: float = 0.65, pan: float = 0.0):
+    """Warm Rhodes electric piano tone (rich singing body + clear tine sparkle, zero harshness)."""
+    freq = note_freq(pitch)
+    total_s = dur_s + 0.55
+    n = max(16, int(total_s * SAMPLE_RATE))
+    t = np.arange(n, dtype=np.float64) / SAMPLE_RATE
+
+    w = 2.0 * math.pi * freq
+    # Fundamental + rich warm harmonic presence
+    body = (
+        0.72 * np.sin(w * t) * np.exp(-1.10 * t)
+        + 0.34 * np.sin(2.0 * w * t + 0.25) * np.exp(-2.1 * t)
+        + 0.16 * np.sin(3.0 * w * t) * np.exp(-3.6 * t)
+    )
+    # Expressive bell tine shimmer (strictly band-limited below 6 kHz)
+    tine = np.zeros_like(t)
+    for h, amp, dec in ((4.0, 0.16, 8.5), (5.0, 0.08, 12.0), (7.0, 0.04, 18.0)):
+        if freq * h < 6000.0:
+            tine += amp * np.sin(h * w * t) * np.exp(-dec * t)
+
+    damper = np.ones_like(t)
+    rel_idx = int(dur_s * SAMPLE_RATE)
+    if rel_idx < n:
+        damper[rel_idx:] = np.exp(-8.5 * (t[rel_idx:] - dur_s))
+
+    sig = (body + tine) * damper * _soft_tail_window(n, attack_s=0.006, release_s=0.14) * vel
+    gl, gr = _pan_gains(pan)
+    detune_r = 0.05 * np.sin(2.0 * math.pi * (freq * 1.0014) * t) * np.exp(-1.4 * t) * damper * _soft_tail_window(n, 0.007, 0.14) * vel
+    buf = np.vstack([sig * gl, (sig + detune_r) * gr])
+    _circular_add(mix, start_s, buf)
+
+
+def add_rhodes_chord(mix: np.ndarray, start_s: float, notes, dur_s: float, vel: float = 0.55, roll_s: float = 0.022, pan: float = 0.0):
+    """Add softly rolled Rhodes chord across notes with delicate stereo spread."""
+    count = len(notes)
+    for idx, n_name in enumerate(notes):
+        frac = (idx / max(1, count - 1)) - 0.5
+        n_pan = max(-0.85, min(0.85, pan + frac * 0.36))
+        add_rhodes_note(mix, start_s + idx * roll_s, n_name, dur_s, vel=vel * (0.95 - 0.04 * idx), pan=n_pan)
+
+
+def add_felt_piano(mix: np.ndarray, start_s: float, pitch: str, dur_s: float, vel: float = 0.60, pan: float = 0.0):
+    """Intimate warm piano (velvet hammer with clear acoustic string presence)."""
+    freq = note_freq(pitch)
+    total_s = dur_s + 0.65
+    n = max(16, int(total_s * SAMPLE_RATE))
+    t = np.arange(n, dtype=np.float64) / SAMPLE_RATE
+    w = 2.0 * math.pi * freq
+
+    wave_sum = np.sin(w * t) * np.exp(-1.00 * t)
+    for h, amp in ((2, 0.42), (3, 0.22), (4, 0.11), (5, 0.055), (6, 0.025)):
+        if freq * h < 5800.0:
+            wave_sum += amp * np.sin(h * w * t) * np.exp(-(0.95 + 0.55 * h) * t)
+
+    damper = np.ones_like(t)
+    rel_idx = int(dur_s * SAMPLE_RATE)
+    if rel_idx < n:
+        damper[rel_idx:] = np.exp(-7.5 * (t[rel_idx:] - dur_s))
+
+    sig = wave_sum * damper * _soft_tail_window(n, attack_s=0.011, release_s=0.16) * vel * 0.85
+    gl, gr = _pan_gains(pan)
+    _circular_add(mix, start_s, np.vstack([sig * gl, sig * gr]))
+
+
+def add_harp_melody(mix: np.ndarray, start_s: float, pitch: str, dur_s: float, vel: float = 0.45, pan: float = 0.0):
+    """Crystalline acoustic harp / celesta melody with shimmering singing highs."""
+    freq = note_freq(pitch)
+    total_s = dur_s + 0.55
+    n = max(16, int(total_s * SAMPLE_RATE))
+    t = np.arange(n, dtype=np.float64) / SAMPLE_RATE
+    w = 2.0 * math.pi * freq
+
+    sig = 0.72 * np.sin(w * t) * np.exp(-1.9 * t)
+    for h, amp, dec in ((2.0, 0.40, 3.2), (3.0, 0.20, 5.0), (4.0, 0.11, 7.2), (5.0, 0.055, 11.0)):
+        if freq * h < 6200.0:
+            sig += amp * np.sin(h * w * t) * np.exp(-dec * t)
+
+    sig = sig * _soft_tail_window(n, attack_s=0.004, release_s=0.12) * vel * 1.18
+    gl, gr = _pan_gains(pan)
+    _circular_add(mix, start_s, np.vstack([sig * gl, sig * gr]))
+
+
+def add_velvet_pad(mix: np.ndarray, start_s: float, notes, dur_s: float, overlap_s: float = 0.90, vel: float = 0.24):
+    """Warm, wide stereo string/analog pad with smooth raised-cosine overlap."""
+    total_s = dur_s + overlap_s
+    n = max(64, int(total_s * SAMPLE_RATE))
+    t = np.arange(n, dtype=np.float64) / SAMPLE_RATE
+
+    # Raised-cosine overlap envelope so chords crossfade with zero seam dip
+    env = np.ones(n, dtype=np.float64)
+    ov = min(n // 2, int(overlap_s * SAMPLE_RATE))
+    if ov > 0:
+        phi = np.linspace(0.0, math.pi * 0.5, ov, endpoint=True)
+        env[:ov] = np.sin(phi) ** 2
+        env[n - ov:] = np.cos(phi) ** 2
+    env[0] = 0.0
+    env[-1] = 0.0
+
+    # Gentle breathing expression modulation
+    breath = 0.88 + 0.12 * np.sin(2.0 * math.pi * t / max(1.0, total_s))
+    left = np.zeros(n, dtype=np.float64)
+    right = np.zeros(n, dtype=np.float64)
+    scale = 0.65 / max(1.0, math.sqrt(len(notes)))
+
+    for idx, n_name in enumerate(notes):
+        f = note_freq(n_name)
+        w = 2.0 * math.pi * f
+        ph = idx * 0.7
+        c_mid = np.sin(w * t + ph)
+        if f * 2.0 < 3800.0:
+            c_mid += 0.24 * np.sin(2.0 * w * t + ph)
+        if f * 3.0 < 3800.0:
+            c_mid += 0.09 * np.sin(3.0 * w * t + ph)
+
+        c_l = np.sin(w * 0.9968 * t + ph + 0.3) * 0.45
+        c_r = np.sin(w * 1.0032 * t + ph + 1.1) * 0.45
+
+        left += (c_mid * 0.65 + c_l) * scale
+        right += (c_mid * 0.65 + c_r) * scale
+
+    buf = np.vstack([left * env * breath * vel, right * env * breath * vel])
+    _circular_add(mix, start_s, buf)
+
+
+def add_warm_bass(mix: np.ndarray, start_s: float, pitch: str, dur_s: float, vel: float = 0.34):
+    """Focused, warm bass audible cleanly on both mobile speakers and headphones without sub-mud."""
+    freq = note_freq(pitch)
+    total_s = dur_s + 0.18
+    n = max(16, int(total_s * SAMPLE_RATE))
+    t = np.arange(n, dtype=np.float64) / SAMPLE_RATE
+    w = 2.0 * math.pi * freq
+
+    sig = (
+        0.58 * np.sin(w * t) * np.exp(-0.65 * t)
+        + 0.42 * np.sin(2.0 * w * t) * np.exp(-1.10 * t)
+        + 0.14 * np.sin(3.0 * w * t) * np.exp(-2.20 * t)
+    )
+    damper = np.ones_like(t)
+    rel_idx = int(dur_s * SAMPLE_RATE)
+    if rel_idx < n:
+        damper[rel_idx:] = np.exp(-12.0 * (t[rel_idx:] - dur_s))
+
+    sig = sig * damper * _soft_tail_window(n, attack_s=0.022, release_s=0.09) * vel * 0.72
+    _circular_add(mix, start_s, np.vstack([sig, sig]))
+
+
+def add_soft_pulse(mix: np.ndarray, start_s: float, vel: float = 0.24):
+    """Gentle muted lo-fi heartbeat kick (pure sine pitch envelope, zero static)."""
+    n = int(0.24 * SAMPLE_RATE)
+    t = np.arange(n, dtype=np.float64) / SAMPLE_RATE
+    # Smooth exponential pitch drop 92Hz -> 46Hz by integrating frequency cleanly
+    tau = 0.028
+    phase = 2.0 * math.pi * (46.0 * t + (92.0 - 46.0) * tau * (1.0 - np.exp(-t / tau)))
+    sig = np.sin(phase) * np.exp(-t / 0.065) * _soft_tail_window(n, attack_s=0.005, release_s=0.05) * vel
+    _circular_add(mix, start_s, np.vstack([sig, sig]))
+
+
+def circular_velvet_reverb(dry: np.ndarray, wet_mix: float = 0.25, decay_s: float = 0.42, seed: int = 101) -> np.ndarray:
+    """Apply seamless periodic FFT plate reverb so the tail wraps cleanly around the loop."""
+    n_total = dry.shape[1]
+    ir_len = min(n_total, int(1.8 * SAMPLE_RATE))
+    rng = np.random.default_rng(seed)
+
+    t = np.arange(ir_len, dtype=np.float64) / SAMPLE_RATE
+    env = np.exp(-t / decay_s)
+    # Smooth attack ramp on IR after 16ms predelay to keep transients clear
+    predelay = int(0.016 * SAMPLE_RATE)
+    env[:predelay] = 0.0
+    ramp = int(0.025 * SAMPLE_RATE)
+    env[predelay:predelay + ramp] *= np.linspace(0.0, 1.0, ramp)
+
+    wet = np.zeros_like(dry)
+    freqs = np.fft.rfftfreq(n_total, 1.0 / SAMPLE_RATE)
+    # Warm concert-hall shimmer roll-off above 4.2 kHz (clean sparkle, zero fizz/static)
+    warm_tilt = np.exp(-((freqs / 4200.0) ** 2)) * (1.0 - np.exp(-((freqs / 110.0) ** 2)))
+
+    for ch in range(2):
+        noise = rng.standard_normal(ir_len) * env
+        ir_pad = np.zeros(n_total, dtype=np.float64)
+        ir_pad[:ir_len] = noise
+        ir_spec = np.fft.rfft(ir_pad) * warm_tilt
+        # Normalize IR power cleanly before convolving
+        ir_time = np.fft.irfft(ir_spec, n=n_total)
+        norm = math.sqrt(float(np.sum(ir_time ** 2)) + 1e-12)
+        ir_spec_norm = ir_spec / norm
+
+        dry_spec = np.fft.rfft(dry[ch])
+        wet[ch] = np.fft.irfft(dry_spec * ir_spec_norm, n=n_total)
+
+    return dry * (1.0 - wet_mix * 0.25) + wet * wet_mix
+
+
+def master_periodic_music(mix: np.ndarray, target_peak: float = 0.72) -> np.ndarray:
+    """Polish stereo music: bright warm clarity, clean low-end (<75Hz tamed for phones), zero clipping."""
+    n_total = mix.shape[1]
+    freqs = np.fft.rfftfreq(n_total, 1.0 / SAMPLE_RATE)
+    # Gentle presence shelf around 1.8 kHz + clean rolloff above 8.5 kHz & sub-45Hz cleanup
+    presence = 1.0 + 0.45 * np.exp(-0.5 * ((freqs - 1900.0) / 1100.0) ** 2)
+    polish_filter = presence * np.exp(-((freqs / 8600.0) ** 4)) * (1.0 - 0.55 * np.exp(-((freqs / 65.0) ** 2)))
+
+    polished = np.zeros_like(mix)
+    for ch in range(2):
+        spec = np.fft.rfft(mix[ch]) * polish_filter
+        chan = np.fft.irfft(spec, n=n_total)
+        chan -= np.mean(chan)
+        polished[ch] = chan
+
+    # Gentle analog warmth saturation + controlled headroom peak
+    polished = np.tanh(polished * 1.10) / 1.10
+    pk = float(np.max(np.abs(polished)))
+    if pk > 1e-9:
+        polished *= (target_peak / pk)
+    return polished
+
+
+# ---------------------------------------------------------------------------
+# COMPOSITIONS (16 bars @ 2.0s/bar = 32.0s seamless loops)
+# ---------------------------------------------------------------------------
+
+def generate_menu_music(out_path: str):
+    """32s serene welcoming lounge piano + Rhodes + velvet pad (Cmaj9/Am9)."""
     duration = 32.0
     total_frames = int(SAMPLE_RATE * duration)
-    samples = [0.0] * (total_frames * 2) # Stereo
-    
-    # Chord progression: 4 bars Dm, 4 bars Bb, 4 bars Gm, 4 bars A7/Dm (each bar 2s = 120BPM)
-    # 8 beats per chord = 4.0s per chord -> 8 chords = 32s
+    mix = np.zeros((2, total_frames), dtype=np.float64)
+
     chords = [
-        ('Dm', ['D3', 'F3', 'A3', 'D4'], 'D2'),
-        ('Bb', ['Bb2', 'D3', 'F3', 'Bb3'], 'Bb2'),
-        ('Gm', ['G2', 'Bb2', 'D3', 'G3'], 'G2'),
-        ('A7', ['A2', 'C#3' if 'C#3' in NOTE_MAP else 'A2', 'E3', 'G3'], 'A2'),
-        ('Dm', ['D3', 'F3', 'A3', 'D4'], 'D2'),
-        ('Bb', ['Bb2', 'D3', 'F3', 'Bb3'], 'Bb2'),
-        ('Gm', ['G2', 'Bb2', 'D3', 'G3'], 'G2'),
-        ('Asus', ['A2', 'D3', 'E3', 'A3'], 'A2')
+        (["C4", "E4", "G4", "B4", "D5"], "C2", ["C4", "G4", "D5", "E5"]),
+        (["B3", "D4", "E4", "G4"], "E2", ["E4", "B4", "G5", "E5"]),
+        (["C4", "E4", "G4", "B4"], "A2", ["A4", "E5", "B5", "C5"]),
+        (["A3", "C4", "E4", "G4"], "F2", ["F4", "C5", "G5", "E5"]),
+        (["C4", "E4", "G4", "B4", "D5"], "G2", ["G4", "D5", "B5", "G5"]),
+        (["C4", "D4", "F4", "A4", "E5"], "D3", ["D4", "A4", "E5", "F5"]),
+        (["A3", "C4", "E4", "G4"], "F2", ["F4", "C5", "A5", "G5"]),
+        (["A3", "B3", "D4", "G4"], "G2", ["G4", "D5", "B5", "D5"]),
+        (["C4", "E4", "G4", "B4", "D5"], "C3", ["C4", "G4", "E5", "B4"]),
+        (["B3", "D4", "G4", "B4"], "B2", ["G4", "D5", "B5", "G5"]),
+        (["C4", "E4", "G4", "B4"], "A2", ["A4", "E5", "C5", "B4"]),
+        (["B3", "D4", "E4", "G4"], "G2", ["E4", "B4", "G5", "D5"]),
+        (["A3", "C4", "E4", "G4", "B4"], "F2", ["F4", "C5", "G5", "A5"]),
+        (["G3", "C4", "E4", "G4"], "E2", ["E4", "C5", "G5", "E5"]),
+        (["C4", "D4", "F4", "A4"], "D2", ["D4", "A4", "F5", "E5"]),
+        (["A3", "B3", "D4", "G4"], "G2", ["G4", "D5", "A5", "B4"]),
     ]
-    chord_len = duration / len(chords) # 4.0s each
-    
-    # Arpeggio pattern (16th notes = 0.125s)
-    arp_notes = ['D4', 'F4', 'A4', 'D5', 'C5', 'A4', 'F4', 'D4', 
-                 'Bb4', 'D5', 'F5', 'D5', 'A4', 'G4', 'F4', 'E4']
-    arp_step = 0.125
-    
-    for f in range(total_frames):
-        t = f / SAMPLE_RATE
-        chord_idx = min(len(chords) - 1, int(t / chord_len))
-        _, chord_notes, bass_note = chords[chord_idx]
-        t_in_chord = t % chord_len
-        
-        # 1. Sub-bass pulse
-        bass_freq = NOTE_MAP.get(bass_note, 73.42)
-        bass_env = 0.6 + 0.3 * math.sin(2.0 * math.pi * 2.0 * t) # 2 Hz gentle lfo
-        bass = synth_sine(bass_freq, t) * 0.28 * bass_env + synth_saw(bass_freq, t, 3) * 0.10 * bass_env
-        
-        # 2. Atmospheric Synth Pad (warm detuned saw/sine with gentle filter)
-        pad = 0.0
-        for n in chord_notes:
-            freq = NOTE_MAP.get(n, 220.0)
-            pad += synth_sine(freq, t) * 0.05
-            pad += synth_sine(freq * 1.004, t, 0.5) * 0.04 # chorus detune
-        pad *= (0.7 + 0.3 * math.sin(2.0 * math.pi * 0.25 * t)) # slow pad swell
-        
-        # 3. Sequenced Cyber Arpeggio
-        arp_idx = int(t / arp_step) % len(arp_notes)
-        arp_t = (t % arp_step)
-        arp_freq = NOTE_MAP.get(arp_notes[arp_idx], 440.0)
-        arp_env = adsr(arp_t, arp_step, a=0.01, d=0.04, s=0.3, r=0.06)
-        arp = (synth_sine(arp_freq, t) * 0.7 + synth_pulse(arp_freq, t, 0.2, 4) * 0.3) * arp_env * 0.16
-        
-        # 4. Subtle Digital Clock Tick / Percussion
-        beat_t = t % 0.5 # 120 BPM quarter note
-        tick_env = math.exp(-beat_t * 35.0)
-        tick = synth_sine(1800.0, t) * 0.04 * tick_env
-        
-        # Panning
-        l = bass * 0.9 + pad * 0.85 + arp * 0.7 + tick * 0.5
-        r = bass * 0.9 + pad * 0.85 + arp * 1.0 + tick * 0.5
-        
-        # Seamless loop crossfade at edges (first/last 1.0s)
-        fade = 1.0
-        if t < 1.0:
-            fade = t / 1.0
-        elif t > duration - 1.0:
-            fade = (duration - t) / 1.0
-            
-        samples[f * 2] = l * fade
-        samples[f * 2 + 1] = r * fade
 
-    # Re-apply loop wrap-around so start and end match perfectly
-    cross_frames = int(SAMPLE_RATE * 1.0)
-    for i in range(cross_frames):
-        alpha = i / cross_frames
-        # End blending into start
-        samples[i * 2] += samples[(total_frames - cross_frames + i) * 2] * (1.0 - alpha)
-        samples[i * 2 + 1] += samples[(total_frames - cross_frames + i) * 2 + 1] * (1.0 - alpha)
-        
-    write_wav(out_path, samples)
-
-def generate_attack_music(out_path):
-    """Generate 24s loopable Attack Tension Theme (Fast 128BPM, F minor)."""
-    duration = 24.0
-    total_frames = int(SAMPLE_RATE * duration)
-    samples = [0.0] * (total_frames * 2)
-    
-    bass_notes = ['F2', 'F2', 'Ab2', 'Eb2', 'Db2', 'Db2', 'Eb2', 'C2']
-    step_time = 0.46875 # 128 BPM beat
-    
-    for f in range(total_frames):
-        t = f / SAMPLE_RATE
-        beat_idx = int(t / step_time) % len(bass_notes)
-        note_name = bass_notes[beat_idx]
-        freq = NOTE_MAP.get(note_name, 87.31)
-        
-        t_in_beat = t % step_time
-        env = adsr(t_in_beat, step_time, a=0.01, d=0.15, s=0.4, r=0.1)
-        
-        # Driving distorted saw bass
-        raw_bass = synth_saw(freq, t, 8) + synth_pulse(freq * 0.5, t, 0.4, 4) * 0.8
-        dist_bass = math.tanh(raw_bass * 1.8) * 0.25 * env
-        
-        # Urgent pulsing alarm / riser tone (440Hz <-> 880Hz)
-        alarm_lfo = (math.sin(2.0 * math.pi * 4.0 * t) + 1.0) * 0.5 # 4 Hz pulse
-        alarm = synth_saw(440.0 + alarm_lfo * 220.0, t, 4) * 0.08 * alarm_lfo
-        
-        # High cybernetic sequencer
-        seq_step = step_time / 4.0
-        seq_idx = int(t / seq_step) % 4
-        seq_freq = freq * (2.0 if seq_idx % 2 == 0 else 3.0)
-        seq_env = math.exp(-(t % seq_step) * 25.0)
-        seq = synth_pulse(seq_freq, t, 0.2, 5) * 0.09 * seq_env
-        
-        l = dist_bass + alarm * 0.8 + seq * 0.6
-        r = dist_bass + alarm * 0.5 + seq * 0.9
-        
-        fade = 1.0
-        if t < 0.8: fade = t / 0.8
-        elif t > duration - 0.8: fade = (duration - t) / 0.8
-        
-        samples[f * 2] = l * fade
-        samples[f * 2 + 1] = r * fade
-        
-    write_wav(out_path, samples)
-
-def generate_defense_music(out_path):
-    """Generate 20s loopable Defense Victory Theme (Major, uplifting cyber-shield)."""
-    duration = 20.0
-    total_frames = int(SAMPLE_RATE * duration)
-    samples = [0.0] * (total_frames * 2)
-    
-    # C major -> G -> Am -> F
-    prog = [
-        (['C3', 'E3', 'G3', 'C4'], 'C2'),
-        (['G2', 'B2', 'D3', 'G3'], 'G2'),
-        (['A2', 'C3', 'E3', 'A3'], 'A2'),
-        (['F2', 'A2', 'C3', 'F3'], 'F2')
+    melody = [
+        (0.50, "E5", 1.1, 0.34, 0.25), (1.50, "G5", 0.9, 0.32, 0.30),
+        (2.00, "E5", 1.4, 0.36, 0.20), (3.50, "D5", 0.7, 0.30, 0.15),
+        (4.00, "E5", 1.4, 0.36, -0.20), (5.50, "B4", 0.8, 0.28, -0.25),
+        (6.00, "C5", 1.5, 0.35, 0.10),
+        (8.50, "D5", 1.0, 0.33, 0.25), (9.50, "G5", 1.1, 0.36, 0.30),
+        (10.50, "F5", 0.9, 0.32, -0.15), (11.50, "E5", 0.9, 0.31, -0.20),
+        (12.00, "C5", 1.3, 0.35, 0.15), (14.50, "D5", 1.3, 0.33, 0.20),
+        (16.50, "E5", 1.0, 0.36, 0.25), (17.50, "G5", 1.0, 0.38, 0.30),
+        (18.00, "B5", 1.4, 0.34, 0.15), (19.50, "G5", 0.8, 0.30, 0.20),
+        (20.00, "A5", 1.5, 0.36, -0.20), (21.50, "G5", 0.8, 0.31, -0.15),
+        (22.00, "E5", 1.4, 0.35, 0.10),
+        (24.50, "C5", 1.0, 0.34, -0.25), (25.50, "E5", 1.0, 0.36, 0.20),
+        (26.50, "G5", 1.1, 0.35, 0.25), (28.00, "F5", 1.2, 0.34, -0.15),
+        (29.50, "E5", 0.9, 0.32, 0.10), (30.50, "D5", 1.4, 0.33, 0.20),
     ]
-    chord_len = duration / len(prog)
-    
-    for f in range(total_frames):
-        t = f / SAMPLE_RATE
-        chord_idx = min(len(prog) - 1, int(t / chord_len))
-        notes, bass_n = prog[chord_idx]
-        
-        # Warm heroic synth brass
-        chord_val = 0.0
-        for n in notes:
-            fq = NOTE_MAP.get(n, 261.63)
-            chord_val += synth_saw(fq, t, 5) * 0.06 + synth_sine(fq, t) * 0.08
-        
-        # Sub-bass
-        bfq = NOTE_MAP.get(bass_n, 65.41)
-        bass = synth_sine(bfq, t) * 0.22 + synth_sine(bfq * 2.0, t) * 0.1
-        
-        # Sparkling high chime arpeggios
-        chime_step = 0.2
-        chime_t = t % chime_step
-        chime_idx = int(t / chime_step) % len(notes)
-        chime_fq = NOTE_MAP.get(notes[chime_idx], 523.25) * 2.0
-        chime_env = math.exp(-chime_t * 12.0)
-        chime = synth_sine(chime_fq, t) * 0.12 * chime_env
-        
-        l = chord_val * 0.8 + bass * 0.9 + chime * 0.7
-        r = chord_val * 0.8 + bass * 0.9 + chime * 1.0
-        
-        fade = 1.0
-        if t < 0.8: fade = t / 0.8
-        elif t > duration - 0.8: fade = (duration - t) / 0.8
-        
-        samples[f * 2] = l * fade
-        samples[f * 2 + 1] = r * fade
-        
-    write_wav(out_path, samples)
 
-def generate_menu_music(out_path):
-    """Generate 20s loopable VR Menu Theme (Deep futuristic ambient)."""
-    duration = 20.0
+    for bar_idx, (pad_notes, bass_n, arp) in enumerate(chords):
+        t0 = bar_idx * 2.0
+        add_velvet_pad(mix, t0, pad_notes[:4], 2.0, overlap_s=0.95, vel=0.22)
+        add_warm_bass(mix, t0, bass_n, 1.82, vel=0.42)
+        add_rhodes_chord(mix, t0, pad_notes[:4], 1.55, vel=0.38, roll_s=0.028, pan=-0.12)
+        for step_i, n_name in enumerate(arp):
+            add_felt_piano(mix, t0 + step_i * 0.50, n_name, 0.70, vel=0.32 if step_i % 2 == 0 else 0.26, pan=0.18 if step_i % 2 == 0 else -0.10)
+
+    for start_s, n_name, dur_s, vel, pan in melody:
+        add_harp_melody(mix, start_s, n_name, dur_s, vel=vel, pan=pan)
+
+    wet = circular_velvet_reverb(mix, wet_mix=0.28, decay_s=0.48, seed=11)
+    final = master_periodic_music(wet, target_peak=0.70)
+    write_wav_float(out_path, final)
+
+
+def generate_investigation_music(out_path: str):
+    """32s warm sophisticated cyber-forensic lo-fi ambient groove (Am9 / Dorian)."""
+    duration = 32.0
     total_frames = int(SAMPLE_RATE * duration)
-    samples = [0.0] * (total_frames * 2)
-    
-    for f in range(total_frames):
-        t = f / SAMPLE_RATE
-        
-        # Deep sub-drone in D (36.7Hz / 73.4Hz)
-        drone = synth_sine(36.71, t) * 0.25 + synth_sine(73.42, t) * 0.15
-        
-        # Evolving harmonic resonances (D4, A4, D5)
-        res_env = (math.sin(2.0 * math.pi * 0.1 * t) + 1.0) * 0.5
-        reso = (synth_sine(293.66, t) * 0.08 + synth_sine(440.0, t) * 0.06 + synth_sine(587.33, t) * 0.05) * res_env
-        
-        # Digital heartbeat / telemetry blips (every 2.0s)
-        blip_t = t % 2.0
-        blip = 0.0
-        if blip_t < 0.1:
-            blip = synth_sine(1200.0, t) * math.exp(-blip_t * 40.0) * 0.08
-        elif 0.2 < blip_t < 0.3:
-            blip = synth_sine(1600.0, t) * math.exp(-(blip_t - 0.2) * 40.0) * 0.07
-            
-        l = drone + reso * 0.9 + blip * 0.7
-        r = drone + reso * 0.8 + blip * 0.9
-        
-        fade = 1.0
-        if t < 1.0: fade = t / 1.0
-        elif t > duration - 1.0: fade = (duration - t) / 1.0
-        
-        samples[f * 2] = l * fade
-        samples[f * 2 + 1] = r * fade
-        
-    write_wav(out_path, samples)
+    mix = np.zeros((2, total_frames), dtype=np.float64)
 
-def generate_phone_ring(out_path):
-    """Generate authentic office PBX phone ring (440Hz + 480Hz)."""
+    chords = [
+        (["C4", "E4", "G4", "B4"], "A2", ["A4", "E5", "C5", "B4"]),
+        (["A3", "C4", "E4", "G4"], "F2", ["F4", "C5", "A4", "G4"]),
+        (["C4", "D4", "F4", "A4"], "D3", ["D4", "A4", "F5", "E5"]),
+        (["B3", "D4", "E4", "G4"], "E2", ["E4", "B4", "G5", "D5"]),
+        (["C4", "E4", "G4", "B4"], "A2", ["A4", "C5", "E5", "G5"]),
+        (["E4", "G4", "B4", "D5"], "C3", ["C5", "G5", "E5", "B4"]),
+        (["C4", "D4", "F4", "A4"], "D3", ["D4", "F4", "A4", "C5"]),
+        (["B3", "D4", "G4", "A4"], "G2", ["G4", "D5", "B4", "A4"]),
+        (["A3", "C4", "E4", "G4"], "F2", ["A4", "E5", "C5", "G4"]),
+        (["B3", "D4", "G4", "B4"], "G2", ["G4", "D5", "B5", "A5"]),
+        (["B3", "D4", "E4", "G4"], "E2", ["E4", "B4", "G5", "E5"]),
+        (["C4", "E4", "G4", "B4"], "A2", ["A4", "E5", "C5", "B4"]),
+        (["C4", "D4", "F4", "A4"], "D3", ["D4", "A4", "F5", "D5"]),
+        (["B3", "D4", "E4", "G4"], "E2", ["E4", "B4", "G5", "D5"]),
+        (["A3", "C4", "E4", "G4"], "F2", ["F4", "C5", "E5", "A5"]),
+        (["B3", "D4", "G4", "A4"], "G2", ["G4", "D5", "B4", "G4"]),
+    ]
+
+    for bar_idx, (c_notes, bass_n, motif) in enumerate(chords):
+        t0 = bar_idx * 2.0
+        add_velvet_pad(mix, t0, c_notes, 2.0, overlap_s=0.90, vel=0.20)
+        add_warm_bass(mix, t0, bass_n, 1.30, vel=0.45)
+        add_warm_bass(mix, t0 + 1.50, bass_n, 0.42, vel=0.30)
+
+        # Gentle Rhodes chill-groove chords
+        add_rhodes_chord(mix, t0, c_notes, 0.90, vel=0.40, roll_s=0.020, pan=-0.18)
+        add_rhodes_chord(mix, t0 + 1.00, c_notes, 0.85, vel=0.33, roll_s=0.018, pan=0.14)
+
+        # Soft muted heartbeat pulse on beats 1 and 3
+        add_soft_pulse(mix, t0, vel=0.24)
+        add_soft_pulse(mix, t0 + 1.00, vel=0.18)
+
+        # Gentle marimba/harp investigative counter-motif
+        for k_idx, m_note in enumerate(motif):
+            pan = -0.35 if k_idx % 2 == 0 else 0.35
+            add_harp_melody(mix, t0 + 0.25 + k_idx * 0.50, m_note, 0.55, vel=0.30, pan=pan)
+
+    wet = circular_velvet_reverb(mix, wet_mix=0.25, decay_s=0.40, seed=23)
+    final = master_periodic_music(wet, target_peak=0.72)
+    write_wav_float(out_path, final)
+
+
+def generate_attack_music(out_path: str):
+    """32s sleek modern thriller piano ostinato + warm minor strings (Dm, NO harsh buzz)."""
+    duration = 32.0
+    total_frames = int(SAMPLE_RATE * duration)
+    mix = np.zeros((2, total_frames), dtype=np.float64)
+
+    chords = [
+        (["D4", "F4", "A4", "E5"], "D2", ["D4", "A4", "F5", "A4"]),
+        (["D4", "F4", "A4", "E5"], "D2", ["D4", "A4", "E5", "A4"]),
+        (["Bb3", "D4", "F4", "A4"], "Bb2", ["Bb3", "F4", "D5", "F4"]),
+        (["Bb3", "D4", "F4", "A4"], "Bb2", ["Bb3", "F4", "C5", "F4"]),
+        (["G3", "Bb3", "D4", "A4"], "G2", ["G3", "D4", "Bb4", "D4"]),
+        (["G3", "Bb3", "D4", "A4"], "G2", ["G3", "D4", "A4", "D4"]),
+        (["A3", "C4", "E4", "G4"], "A2", ["A3", "E4", "C5", "E4"]),
+        (["A3", "D4", "E4", "A4"], "A2", ["A3", "E4", "D5", "E4"]),
+        (["D4", "F4", "A4", "E5"], "D2", ["D4", "A4", "F5", "E5"]),
+        (["C4", "E4", "G4", "A4"], "C2", ["C4", "G4", "E5", "D5"]),
+        (["Bb3", "D4", "F4", "A4"], "Bb2", ["Bb3", "F4", "D5", "C5"]),
+        (["A3", "C4", "E4", "G4"], "A2", ["A3", "E4", "C5", "B4"]),
+        (["G3", "Bb3", "D4", "F4"], "G2", ["G3", "D4", "Bb4", "A4"]),
+        (["F3", "A3", "C4", "E4"], "F2", ["F3", "C4", "A4", "G4"]),
+        (["G3", "Bb3", "D4", "F4"], "G2", ["G3", "D4", "Bb4", "F4"]),
+        (["A3", "C4", "E4", "G4"], "A2", ["A3", "E4", "A4", "E4"]),
+    ]
+
+    for bar_idx, (c_notes, bass_n, ost) in enumerate(chords):
+        t0 = bar_idx * 2.0
+        add_velvet_pad(mix, t0, c_notes, 2.0, overlap_s=0.80, vel=0.23)
+        add_warm_bass(mix, t0, bass_n, 0.90, vel=0.48)
+        add_warm_bass(mix, t0 + 1.0, bass_n, 0.90, vel=0.42)
+
+        # Crisp, warm expressive piano ostinato (8th notes = 0.25s)
+        for step in range(8):
+            note_n = ost[step % len(ost)]
+            accent = 0.42 if step % 4 == 0 else (0.34 if step % 2 == 0 else 0.26)
+            add_felt_piano(mix, t0 + step * 0.25, note_n, 0.34, vel=accent, pan=(-0.22 if step % 2 == 0 else 0.22))
+
+        # Soft steady tension heartbeat on every quarter note in B section (and 1 & 3 in A)
+        beats = (0.0, 0.5, 1.0, 1.5) if bar_idx >= 8 else (0.0, 1.0)
+        for b in beats:
+            add_soft_pulse(mix, t0 + b, vel=0.24 if b == 0.0 else 0.17)
+
+    wet = circular_velvet_reverb(mix, wet_mix=0.24, decay_s=0.38, seed=37)
+    final = master_periodic_music(wet, target_peak=0.72)
+    write_wav_float(out_path, final)
+
+
+def generate_defense_music(out_path: str):
+    """32s inspiring, hopeful, crystal-clean Defense Mode theme (Gmaj9 / Em9 / Cmaj9)."""
+    duration = 32.0
+    total_frames = int(SAMPLE_RATE * duration)
+    mix = np.zeros((2, total_frames), dtype=np.float64)
+
+    chords = [
+        (["G3", "B3", "D4", "F#4", "A4"], "G2", ["G4", "D5", "F#5", "D5"]),
+        (["F#3", "A3", "D4", "F#4"], "D2", ["A4", "D5", "F#5", "A5"]),
+        (["G3", "B3", "D4", "E4", "G4"], "E2", ["E4", "B4", "G5", "D5"]),
+        (["G3", "C4", "D4", "E4", "G4"], "C3", ["C4", "G4", "E5", "D5"]),
+        (["G3", "B3", "D4", "F#4"], "G2", ["G4", "D5", "B5", "A5"]),
+        (["A3", "B3", "D4", "F#4"], "B2", ["B4", "F#5", "D5", "B4"]),
+        (["A3", "C4", "E4", "G4", "B4"], "A2", ["A4", "E5", "C5", "G5"]),
+        (["A3", "D4", "E4", "G4"], "D2", ["D4", "A4", "E5", "F#5"]),
+        (["G3", "C4", "E4", "G4", "B4"], "C3", ["C5", "G5", "E5", "B4"]),
+        (["A3", "D4", "F#4", "A4"], "D3", ["D5", "A5", "F#5", "D5"]),
+        (["A3", "B3", "D4", "F#4"], "B2", ["B4", "F#5", "D5", "A4"]),
+        (["G3", "B3", "D4", "E4"], "E2", ["E4", "B4", "G5", "E5"]),
+        (["A3", "C4", "E4", "G4"], "A2", ["A4", "E5", "C5", "B4"]),
+        (["G3", "B3", "D4", "G4"], "G2", ["G4", "D5", "B5", "G5"]),
+        (["G3", "C4", "D4", "E4", "B4"], "C3", ["E4", "C5", "G5", "E5"]),
+        (["A3", "D4", "F#4", "A4"], "D2", ["D4", "A4", "F#5", "D5"]),
+    ]
+
+    melody = [
+        (0.50, "D5", 1.1, 0.35, 0.20), (1.50, "G5", 1.0, 0.37, 0.25),
+        (2.00, "F#5", 1.4, 0.36, -0.15), (3.50, "D5", 0.8, 0.30, -0.10),
+        (4.00, "E5", 1.2, 0.36, 0.20), (5.50, "B4", 0.9, 0.30, 0.15),
+        (6.00, "C5", 1.5, 0.36, -0.20),
+        (8.50, "D5", 1.0, 0.35, 0.20), (9.50, "A5", 1.1, 0.38, 0.30),
+        (10.50, "G5", 0.9, 0.34, -0.10), (11.50, "F#5", 0.9, 0.33, -0.15),
+        (12.00, "E5", 1.4, 0.36, 0.20), (14.50, "F#5", 1.4, 0.35, 0.15),
+        (16.50, "G5", 1.0, 0.38, 0.25), (17.50, "B5", 1.0, 0.36, 0.30),
+        (18.00, "A5", 1.4, 0.38, -0.20), (19.50, "F#5", 0.8, 0.32, -0.15),
+        (20.00, "G5", 1.4, 0.37, 0.15), (22.00, "E5", 1.4, 0.35, -0.15),
+        (24.50, "C5", 0.9, 0.33, -0.20), (25.50, "E5", 0.9, 0.35, 0.10),
+        (26.50, "G5", 1.0, 0.36, 0.25), (28.00, "F#5", 1.3, 0.35, -0.10),
+        (29.50, "E5", 0.9, 0.32, 0.15), (30.50, "D5", 1.4, 0.34, 0.20),
+    ]
+
+    for bar_idx, (c_notes, bass_n, arp) in enumerate(chords):
+        t0 = bar_idx * 2.0
+        add_velvet_pad(mix, t0, c_notes[:4], 2.0, overlap_s=0.95, vel=0.21)
+        add_warm_bass(mix, t0, bass_n, 1.80, vel=0.44)
+        add_rhodes_chord(mix, t0, c_notes[:4], 1.45, vel=0.38, roll_s=0.025, pan=-0.14)
+        add_soft_pulse(mix, t0, vel=0.20)
+        add_soft_pulse(mix, t0 + 1.00, vel=0.15)
+        for s_idx, a_note in enumerate(arp):
+            add_harp_melody(mix, t0 + s_idx * 0.50, a_note, 0.65, vel=0.28, pan=(0.24 if s_idx % 2 == 0 else -0.24))
+
+    for start_s, n_name, dur_s, vel, pan in melody:
+        add_felt_piano(mix, start_s, n_name, dur_s, vel=vel * 0.95, pan=pan)
+
+    wet = circular_velvet_reverb(mix, wet_mix=0.26, decay_s=0.44, seed=53)
+    final = master_periodic_music(wet, target_peak=0.72)
+    write_wav_float(out_path, final)
+
+
+def generate_room_ambience(out_path: str):
+    """12s ultra-clean, zero-hiss warm room air cushion (no static/60Hz electrical buzz)."""
+    duration = 12.0
+    total_frames = int(SAMPLE_RATE * duration)
+    t = np.arange(total_frames, dtype=np.float64) / SAMPLE_RATE
+
+    # Exact integer-cycle frequencies over 12s so frame N-1 flows seamlessly into frame 0
+    f1 = round(110.0 * duration) / duration
+    f2 = round(165.0 * duration) / duration
+    lfo = 0.72 + 0.28 * np.sin(2.0 * math.pi * (1.0 / duration) * t)
+
+    left = (0.018 * np.sin(2.0 * math.pi * f1 * t) + 0.010 * np.sin(2.0 * math.pi * f2 * t)) * lfo
+    right = (0.018 * np.sin(2.0 * math.pi * f1 * t + 0.35) + 0.010 * np.sin(2.0 * math.pi * f2 * t + 0.25)) * lfo
+    write_wav_float(out_path, np.vstack([left, right]))
+
+
+# ---------------------------------------------------------------------------
+# Existing SFX helpers retained for project completeness
+# ---------------------------------------------------------------------------
+
+def _synth_sine(freq, t):
+    return math.sin(2.0 * math.pi * freq * t)
+
+
+def generate_phone_ring(out_path: str):
     duration = 3.2
     total_frames = int(SAMPLE_RATE * duration)
-    samples = [0.0] * total_frames # Mono
-    
+    samples = np.zeros(total_frames, dtype=np.float64)
     for f in range(total_frames):
         t = f / SAMPLE_RATE
-        # Cadence: Ring 1.0s, silence 0.4s, Ring 1.0s, silence 0.8s
-        is_ringing = (t < 1.0) or (1.4 <= t < 2.4)
-        if is_ringing:
-            # 20 Hz amplitude modulation for classic bell cadence
+        if (t < 1.0) or (1.4 <= t < 2.4):
             ring_mod = 0.8 + 0.2 * math.sin(2.0 * math.pi * 20.0 * t)
-            tone = (synth_sine(440.0, t) + synth_sine(480.0, t)) * 0.3 * ring_mod
-            samples[f] = tone
-        else:
-            samples[f] = 0.0
-            
-    write_wav(out_path, samples, num_channels=1)
+            samples[f] = (_synth_sine(440.0, t) + _synth_sine(480.0, t)) * 0.3 * ring_mod
+    write_wav_float(out_path, samples)
 
-def generate_keyboard_typing(out_path):
-    """Generate realistic mechanical keyboard typing burst (~1.2s)."""
+
+def generate_keyboard_typing(out_path: str):
     duration = 1.2
     total_frames = int(SAMPLE_RATE * duration)
-    samples = [0.0] * total_frames
-    
-    # 8 keystrokes at semi-random timings
+    samples = np.zeros(total_frames, dtype=np.float64)
     strokes = [0.05, 0.16, 0.28, 0.45, 0.58, 0.72, 0.88, 1.02]
     rng = random.Random(42)
-    
     for f in range(total_frames):
         t = f / SAMPLE_RATE
         val = 0.0
         for st in strokes:
             dt = t - st
             if 0 <= dt < 0.06:
-                # Click: initial click pulse + plastic bottom-out resonance
                 click_fq = 2800.0 + rng.uniform(-300, 300)
-                click = synth_sine(click_fq, dt) * math.exp(-dt * 150.0) * 0.45
-                thud = synth_sine(350.0, dt) * math.exp(-dt * 80.0) * 0.35
-                noise = rng.uniform(-0.1, 0.1) * math.exp(-dt * 120.0)
-                val += (click + thud + noise)
+                val += (
+                    _synth_sine(click_fq, dt) * math.exp(-dt * 150.0) * 0.45
+                    + _synth_sine(350.0, dt) * math.exp(-dt * 80.0) * 0.35
+                )
         samples[f] = max(-1.0, min(1.0, val))
-        
-    write_wav(out_path, samples, num_channels=1)
+    write_wav_float(out_path, samples)
 
-def generate_switch_toggle(out_path):
-    """Heavy industrial toggle switch for defense switches (~0.35s)."""
+
+def generate_switch_toggle(out_path: str):
     duration = 0.35
     total_frames = int(SAMPLE_RATE * duration)
-    samples = [0.0] * total_frames
-    
+    samples = np.zeros(total_frames, dtype=np.float64)
     for f in range(total_frames):
         t = f / SAMPLE_RATE
-        # Initial mechanical release (0-0.03s), main click (0.04-0.12s), spring resonance
         val = 0.0
         if t < 0.03:
-            val = synth_sine(400.0, t) * math.exp(-t * 100.0) * 0.3
+            val = _synth_sine(400.0, t) * math.exp(-t * 100.0) * 0.3
         elif t >= 0.035:
             dt = t - 0.035
-            snap = synth_sine(2200.0, dt) * math.exp(-dt * 90.0) * 0.6
-            snap2 = synth_sine(4800.0, dt) * math.exp(-dt * 160.0) * 0.4
-            body = synth_sine(180.0, dt) * math.exp(-dt * 45.0) * 0.5
-            val = snap + snap2 + body
+            val = (
+                _synth_sine(2200.0, dt) * math.exp(-dt * 90.0) * 0.45
+                + _synth_sine(3600.0, dt) * math.exp(-dt * 150.0) * 0.25
+                + _synth_sine(180.0, dt) * math.exp(-dt * 45.0) * 0.40
+            )
         samples[f] = max(-1.0, min(1.0, val))
-        
-    write_wav(out_path, samples, num_channels=1)
+    write_wav_float(out_path, samples)
 
-def generate_laser_scan(out_path):
-    """Sci-fi laser scanning / phishing inspection beam (~1.4s)."""
+
+def generate_laser_scan(out_path: str):
     duration = 1.4
     total_frames = int(SAMPLE_RATE * duration)
-    samples = [0.0] * total_frames
-    
+    samples = np.zeros(total_frames, dtype=np.float64)
+    phase = 0.0
     for f in range(total_frames):
         t = f / SAMPLE_RATE
-        # Frequency sweep up and down
         p = t / duration
-        freq = 300.0 + 1800.0 * math.sin(math.pi * p)
-        lfo = 1.0 + 0.15 * math.sin(2.0 * math.pi * 32.0 * t)
-        env = adsr(t, duration, a=0.1, d=0.2, s=0.8, r=0.2)
-        val = synth_pulse(freq * lfo, t, 0.3, 5) * 0.4 * env
-        samples[f] = val
-        
-    write_wav(out_path, samples, num_channels=1)
+        freq = 320.0 + 720.0 * math.sin(math.pi * p)
+        phase += 2.0 * math.pi * freq / SAMPLE_RATE
+        env = math.sin(math.pi * p) ** 0.6
+        samples[f] = (math.sin(phase) * 0.32 + math.sin(phase * 2.0) * 0.08) * env
+    write_wav_float(out_path, samples)
 
-def generate_teleport_whoosh(out_path):
-    """VR teleport whoosh for smooth navigation (~0.55s)."""
+
+def generate_teleport_whoosh(out_path: str):
     duration = 0.55
     total_frames = int(SAMPLE_RATE * duration)
-    samples = [0.0] * total_frames
-    rng = random.Random(99)
-    
+    samples = np.zeros(total_frames, dtype=np.float64)
+    phase = 0.0
     for f in range(total_frames):
         t = f / SAMPLE_RATE
         p = t / duration
         env = math.sin(math.pi * p)
-        
-        # Sub-bass swoop (120Hz down to 50Hz)
-        swoop_freq = 120.0 - 70.0 * p
-        sub = synth_sine(swoop_freq, t) * 0.5 * env
-        
-        # Filtered airy noise
-        noise = rng.uniform(-0.25, 0.25) * env
-        
-        samples[f] = (sub + noise) * 0.7
-        
-    write_wav(out_path, samples, num_channels=1)
+        freq = 140.0 - 75.0 * p
+        phase += 2.0 * math.pi * freq / SAMPLE_RATE
+        samples[f] = (math.sin(phase) * 0.38 + math.sin(phase * 2.0) * 0.12) * env
+    write_wav_float(out_path, samples)
 
-def generate_room_ambience(out_path):
-    """8s loopable Bank Office HVAC & Server Room Hum."""
-    duration = 8.0
-    total_frames = int(SAMPLE_RATE * duration)
-    samples = [0.0] * (total_frames * 2)
-    rng = random.Random(1234)
-    
-    b0 = b1 = b2 = b3 = b4 = b5 = b6 = 0.0
-    
-    for f in range(total_frames):
-        t = f / SAMPLE_RATE
-        
-        # Pink noise for smooth air conditioning
-        white = rng.uniform(-1.0, 1.0)
-        b0 = 0.99886 * b0 + white * 0.0555179
-        b1 = 0.99332 * b1 + white * 0.0750759
-        b2 = 0.96900 * b2 + white * 0.1538520
-        b3 = 0.86650 * b3 + white * 0.3104856
-        b4 = 0.55000 * b4 + white * 0.5329522
-        b5 = -0.7616 * b5 - white * 0.0168980
-        pink = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.02
-        b6 = white * 0.115926
-        
-        # 60Hz and 120Hz transformer & server hum
-        hum60 = synth_sine(60.0, t) * 0.06
-        hum120 = synth_sine(120.0, t) * 0.04
-        hum180 = synth_sine(180.0, t) * 0.02
-        
-        combined = pink + hum60 + hum120 + hum180
-        samples[f * 2] = combined
-        samples[f * 2 + 1] = combined
-        
-    write_wav(out_path, samples)
 
-if __name__ == '__main__':
-    base_dir = r"Assets/_AndesSim/Audio"
-    
-    print("Generating High-Quality Audio & Music Assets for ANDES-SIM...")
-    # Music tracks (Stereo, 16-bit 44.1kHz)
+if __name__ == "__main__":
+    base_dir = os.path.join("Assets", "_AndesSim", "Audio")
+    print("Generating Studio Warm Background Music & Clean Room Ambience...")
     generate_menu_music(os.path.join(base_dir, "Music", "Music_VrStartMenu_Intro.wav"))
     generate_investigation_music(os.path.join(base_dir, "Music", "Music_CyberInvestigation_Theme.wav"))
     generate_attack_music(os.path.join(base_dir, "Music", "Music_AttackTension_Theme.wav"))
     generate_defense_music(os.path.join(base_dir, "Music", "Music_DefenseVictory_Theme.wav"))
-    
-    # SFX tracks (Mono, 16-bit 44.1kHz)
-    generate_phone_ring(os.path.join(base_dir, "SFX", "SFX_Phone_Ring_3D.wav"))
-    generate_keyboard_typing(os.path.join(base_dir, "SFX", "SFX_Keyboard_Typing.wav"))
-    generate_switch_toggle(os.path.join(base_dir, "SFX", "SFX_Switch_Toggle.wav"))
-    generate_laser_scan(os.path.join(base_dir, "SFX", "SFX_Cyber_LaserScan.wav"))
-    generate_teleport_whoosh(os.path.join(base_dir, "SFX", "SFX_Teleport_Whoosh.wav"))
-    
-    # Ambience
     generate_room_ambience(os.path.join(base_dir, "Ambience", "SFX_Office_Atmosphere_Loop.wav"))
-    print("ALL 10 AUDIO ASSETS GENERATED SUCCESSFULLY!")
+    print("Music & ambience generation complete!")

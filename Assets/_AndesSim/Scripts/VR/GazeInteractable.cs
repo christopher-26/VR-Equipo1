@@ -61,6 +61,13 @@ namespace AndesSim.VR
 
         [SerializeField] private Color emissionHighlightColor = new Color(0.1f, 0.4f, 0.6f);
 
+        [Header("--- Narración Guiada por Botón/Elemento (Solo al Pulsar) ---")]
+        [Tooltip("Clave de referencia heredada (nunca se reproduce automáticamente al solo apuntar).")]
+        [SerializeField] private string hoverNarrationKey = string.Empty;
+
+        [Tooltip("Clave de audio que se reproduce únicamente cuando el usuario hace clic o toca el elemento.")]
+        [SerializeField] private string clickNarrationKey = string.Empty;
+
         [Header("--- Eventos de Interacción (UnityEvents) ---")]
         public UnityEvent onEnter = new UnityEvent();
         public UnityEvent onExit = new UnityEvent();
@@ -92,6 +99,14 @@ namespace AndesSim.VR
         private bool _isExternallyInteractable = true;
 
         public string InteractableLabel { get => interactableLabel; set => interactableLabel = value; }
+        public string HoverNarrationKey { get => hoverNarrationKey; set => hoverNarrationKey = value; }
+        public string ClickNarrationKey { get => clickNarrationKey; set => clickNarrationKey = value; }
+
+        public void ConfigureNarration(string hoverKey, string clickKey = null)
+        {
+            if (hoverKey != null) hoverNarrationKey = hoverKey;
+            if (clickKey != null) clickNarrationKey = clickKey;
+        }
         public bool IsHovered => _isHovered;
         public bool EnableDwellClick => enableDwellClick;
         public float DwellProgress => enableDwellClick ? Mathf.Clamp01(_dwellTimer / Mathf.Max(0.1f, dwellTime)) : 0f;
@@ -170,6 +185,8 @@ namespace AndesSim.VR
                     onDwellProgress?.Invoke(0f);
                 }
             }
+            // Regla estricta: sobreponer el círculo solo resalta visualmente.
+            // Nunca se autoselecciona ni dispara voz hasta que el usuario pulse o haga clic.
         }
 
         private void OnDisable()
@@ -284,7 +301,15 @@ namespace AndesSim.VR
                 AudioManager.I.PlayGazeClick();
             }
 
+            int narrationCountBefore = AudioManager.I != null ? AudioManager.I.NarrationPlayCount : 0;
             onClick?.Invoke();
+
+            if (AudioManager.I != null &&
+                AudioManager.I.NarrationPlayCount == narrationCountBefore &&
+                !string.IsNullOrEmpty(clickNarrationKey))
+            {
+                AudioManager.I.PlayNarration(clickNarrationKey, true, 0.6f);
+            }
         }
 
         private void DisableDuplicateUiRaycastTargets()

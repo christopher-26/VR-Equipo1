@@ -76,6 +76,9 @@ namespace AndesSim.UI
         private GameObject _navPc1Btn;
         private GameObject _navPc2Btn;
         private GameObject _navPc3Btn;
+        private TextMeshProUGUI _phaseSummaryText;
+        private TextMeshProUGUI _guideCaptionText;
+        private string _idleStepGuidance = string.Empty;
         private int _activeNavStationIndex = 0;
 
         // Raíz del Canvas de Inspección
@@ -91,15 +94,6 @@ namespace AndesSim.UI
         private bool _isOpen = false;
         private bool _hasAnchorPose = false;
         private Vector3 _anchorForward = Vector3.forward;
-
-        // Registro de objetos 3D temporalmente ocultos/deshabilitados mientras se revisa una PC
-        private bool _sceneObstructionsSuppressed = false;
-        private readonly List<Renderer> _suppressedRenderers = new List<Renderer>();
-        private readonly List<Canvas> _suppressedCanvases = new List<Canvas>();
-        private readonly List<Collider> _suppressedColliders = new List<Collider>();
-        private readonly List<Collider2D> _suppressedColliders2D = new List<Collider2D>();
-        private readonly List<Light> _suppressedLights = new List<Light>();
-        private readonly HashSet<int> _suppressedComponentIds = new HashSet<int>();
 
         public bool IsOpen => _isOpen;
         public bool IsEnlarged => _isEnlarged;
@@ -139,6 +133,16 @@ namespace AndesSim.UI
                 GameManager.I.OnSimulationReset += HandleSimulationReset;
                 GameManager.I.OnModeChanged -= HandleModeChanged;
                 GameManager.I.OnModeChanged += HandleModeChanged;
+                GameManager.I.OnPhaseProgressUpdated -= HandlePhaseProgressUpdated;
+                GameManager.I.OnPhaseProgressUpdated += HandlePhaseProgressUpdated;
+            }
+
+            if (AndesSim.Audio.AudioManager.I != null)
+            {
+                AndesSim.Audio.AudioManager.I.OnNarrationStarted -= HandleNarrationStarted;
+                AndesSim.Audio.AudioManager.I.OnNarrationStarted += HandleNarrationStarted;
+                AndesSim.Audio.AudioManager.I.OnNarrationStopped -= HandleNarrationStopped;
+                AndesSim.Audio.AudioManager.I.OnNarrationStopped += HandleNarrationStopped;
             }
         }
 
@@ -153,6 +157,12 @@ namespace AndesSim.UI
             {
                 GameManager.I.OnSimulationReset -= HandleSimulationReset;
                 GameManager.I.OnModeChanged -= HandleModeChanged;
+                GameManager.I.OnPhaseProgressUpdated -= HandlePhaseProgressUpdated;
+            }
+            if (AndesSim.Audio.AudioManager.I != null)
+            {
+                AndesSim.Audio.AudioManager.I.OnNarrationStarted -= HandleNarrationStarted;
+                AndesSim.Audio.AudioManager.I.OnNarrationStopped -= HandleNarrationStopped;
             }
             ForceCloseOverlayImmediate();
         }
@@ -167,6 +177,28 @@ namespace AndesSim.UI
         private void HandleModeChanged(SimMode _)
         {
             RefreshBottomNavState(_activeNavStationIndex);
+        }
+
+        private void HandlePhaseProgressUpdated()
+        {
+            RefreshBottomNavState(_activeNavStationIndex);
+        }
+
+        private void HandleNarrationStarted(string clipKey, string caption)
+        {
+            if (_guideCaptionText == null) return;
+            if (!string.IsNullOrEmpty(caption))
+            {
+                _guideCaptionText.text = $"<color=#00E5FF><b>GUIA DE VOZ:</b></color> {caption}";
+            }
+        }
+
+        private void HandleNarrationStopped()
+        {
+            if (_guideCaptionText == null) return;
+            _guideCaptionText.text = string.IsNullOrEmpty(_idleStepGuidance)
+                ? "<color=#94A3B8>Pulsa o haz clic sobre cualquier botón para activarlo y escuchar qué hace.</color>"
+                : _idleStepGuidance;
         }
 
         private void RunSequentialOverlayAction(IEnumerator sequenceRoutine)
@@ -318,7 +350,7 @@ namespace AndesSim.UI
             _overlayRoot.AddComponent<GraphicRaycaster>();
 
             RectTransform canvasRect = _overlayRoot.GetComponent<RectTransform>();
-            canvasRect.sizeDelta = new Vector2(1020f, 760f);
+            canvasRect.sizeDelta = new Vector2(1020f, 830f);
             canvasRect.localScale = Vector3.one * NormalScale;
 
             EnsureEventSystemExists();
@@ -338,7 +370,7 @@ namespace AndesSim.UI
 
             // Colisionador trasero no interactivo: estabiliza la retícula frente al HUD sin bloquear botones hijos
             _overlayBackplateCollider = panelGO.AddComponent<BoxCollider>();
-            _overlayBackplateCollider.size = new Vector3(1020f, 760f, 12f);
+            _overlayBackplateCollider.size = new Vector3(1020f, 830f, 12f);
             _overlayBackplateCollider.center = new Vector3(0f, 0f, 16f);
             _overlayBackplateCollider.isTrigger = true;
 
@@ -349,7 +381,7 @@ namespace AndesSim.UI
             panelOutline.effectColor = new Color(0.000f, 0.898f, 1.000f, 0.50f);
             panelOutline.effectDistance = new Vector2(2f, -2f);
 
-            // Barra luminosa superior e inferior
+            // Barra luminosa superior
             GameObject topBar = new GameObject("TopGlowBar");
             topBar.transform.SetParent(panelGO.transform, false);
             RectTransform topBarRect = topBar.AddComponent<RectTransform>();
@@ -363,36 +395,37 @@ namespace AndesSim.UI
             // Botón Superior Izquierdo: VOLVER AL MENÚ VR
             CreateInspectionButton(
                 "Btn_ReturnMenuTopLeft", panelGO.transform,
-                new Vector2(-416f, 326f), new Vector2(138f, 40f),
+                new Vector2(-416f, 360f), new Vector2(138f, 40f),
                 "MENU VR",
                 new Color(0.09f, 0.21f, 0.34f, 0.96f),
                 CyanNeonAccent,
-                NavigateToMainMenu
+                NavigateToMainMenu,
+                "Voice_Nav_MenuVr"
             );
 
             // Título Principal Centrado
             GameObject titleGO = new GameObject("HeaderTitle");
             titleGO.transform.SetParent(panelGO.transform, false);
             RectTransform titleRect = titleGO.AddComponent<RectTransform>();
-            titleRect.anchoredPosition = new Vector2(0f, 322f);
+            titleRect.anchoredPosition = new Vector2(0f, 356f);
             titleRect.sizeDelta = new Vector2(670f, 44f);
             _headerTitleText = titleGO.AddComponent<TextMeshProUGUI>();
-            AndesTypographyTheme.StyleDisplayTitle(_headerTitleText, CyanNeonAccent, 25f);
+            AndesTypographyTheme.StyleDisplayTitle(_headerTitleText, CyanNeonAccent, 24.5f);
 
             // Subtítulo Centrado
             GameObject subGO = new GameObject("SubTitle");
             subGO.transform.SetParent(panelGO.transform, false);
             RectTransform subRect = subGO.AddComponent<RectTransform>();
-            subRect.anchoredPosition = new Vector2(0f, 282f);
-            subRect.sizeDelta = new Vector2(880f, 36f);
+            subRect.anchoredPosition = new Vector2(0f, 316f);
+            subRect.sizeDelta = new Vector2(880f, 34f);
             _subTitleText = subGO.AddComponent<TextMeshProUGUI>();
-            AndesTypographyTheme.StyleBodyCentered(_subTitleText, AndesTypographyTheme.TextMuted, 17.5f, 6f);
+            AndesTypographyTheme.StyleBodyCentered(_subTitleText, AndesTypographyTheme.TextMuted, 17f, 6f);
 
             // Contenedor Dinámico Central con CanvasGroup propio para transiciones ordenadas entre pestañas
             GameObject contentGO = new GameObject("DynamicContentContainer");
             contentGO.transform.SetParent(panelGO.transform, false);
             RectTransform contentRect = contentGO.AddComponent<RectTransform>();
-            contentRect.anchoredPosition = new Vector2(0f, -8f);
+            contentRect.anchoredPosition = new Vector2(0f, 22f);
             contentRect.sizeDelta = new Vector2(930f, 520f);
             _contentCanvasGroup = contentGO.AddComponent<CanvasGroup>();
             _contentContainer = contentGO.transform;
@@ -400,72 +433,91 @@ namespace AndesSim.UI
             // Botón de Zoom / Agrandar con atajo [Q]
             CreateInspectionButton(
                 "Btn_ToggleZoom", panelGO.transform,
-                new Vector2(285f, 326f), new Vector2(170f, 40f),
+                new Vector2(285f, 360f), new Vector2(170f, 40f),
                 "[Q] AGRANDAR",
                 new Color(0.08f, 0.35f, 0.42f, 0.98f),
                 CyanNeonAccent,
-                ToggleEnlargeZoom
+                ToggleEnlargeZoom,
+                "Voice_Nav_Zoom"
             );
 
             // Botón Superior Derecho: CERRAR INMEDIATO
             CreateInspectionButton(
                 "Btn_CerrarTopRight", panelGO.transform,
-                new Vector2(436f, 326f), new Vector2(80f, 40f),
+                new Vector2(436f, 360f), new Vector2(80f, 40f),
                 "X",
                 new Color(0.36f, 0.12f, 0.15f, 0.96f),
                 Color.white,
-                CloseOverlay
+                CloseOverlay,
+                "Voice_Nav_SalirPc"
             );
 
-            // Barra Persistente Guiada por Estaciones (Recorrido PC 1 -> PC 2 -> PC 3 -> Tablero)
+            // Franja inferior 1: Subtítulo de Audio Guía + Resumen de Fases (0/3 .. 3/3)
+            GameObject captionCard = CreateStyledCard("GuideCaptionBar", panelGO.transform, new Vector2(0f, -264f), new Vector2(936f, 52f),
+                new Color(0.02f, 0.06f, 0.10f, 0.98f), CyanNeonAccent);
+            _guideCaptionText = CreateLabel("Txt_GuideCaption", captionCard.transform, new Vector2(-112f, 0f), new Vector2(692f, 44f),
+                "<color=#94A3B8>Pulsa o haz clic sobre cualquier botón para activarlo y escuchar qué hace.</color>",
+                14.5f, TextAlignmentOptions.Left, AndesTypographyTheme.TextPrimary);
+
+            GameObject summaryBadge = CreateStyledCard("PhaseSummaryPill", captionCard.transform, new Vector2(354f, 0f), new Vector2(210f, 40f),
+                new Color(0.05f, 0.16f, 0.24f, 0.98f), GreenSuccessColor);
+            _phaseSummaryText = CreateLabel("Txt_PhaseSummary", summaryBadge.transform, Vector2.zero, new Vector2(198f, 32f),
+                "<b>FASES: 0/3</b>", 14.5f, TextAlignmentOptions.Center, GreenSuccessColor);
+
+            // Franja inferior 2: Barra Persistente de 3 Fases Completadas y Navegación
             _navPc1Btn = CreateInspectionButton(
                 "Btn_NavCorreo", panelGO.transform,
-                new Vector2(-374f, -328f), new Vector2(174f, 52f),
+                new Vector2(-374f, -342f), new Vector2(174f, 56f),
                 "1. PC 1 CORREO",
                 new Color(0.08f, 0.22f, 0.36f, 0.96f),
                 Color.white,
                 () => TeleportAndOpenStation("Teleport_Puesto1_Carla", () =>
                     (GameManager.I != null && GameManager.I.mode == SimMode.Defensa)
                         ? CreateQuarantineViewRoutine(0)
-                        : CreateEmailViewRoutine(0))
+                        : CreateEmailViewRoutine(0)),
+                "Voice_Hover_QuickTp_PC1"
             );
             _navPc2Btn = CreateInspectionButton(
                 "Btn_NavPostIt", panelGO.transform,
-                new Vector2(-187f, -328f), new Vector2(174f, 52f),
+                new Vector2(-187f, -342f), new Vector2(174f, 56f),
                 "2. PC 2 SWIFT",
                 new Color(0.08f, 0.22f, 0.36f, 0.96f),
                 Color.white,
                 () => TeleportAndOpenStation("Teleport_Puesto2_Analista", () =>
                     (GameManager.I != null && GameManager.I.mode == SimMode.Defensa)
                         ? CreateQuarantineViewRoutine(1)
-                        : CreateSwiftViewRoutine())
+                        : CreateSwiftViewRoutine()),
+                "Voice_Hover_QuickTp_PC2"
             );
             _navPc3Btn = CreateInspectionButton(
                 "Btn_NavSiem", panelGO.transform,
-                new Vector2(0f, -328f), new Vector2(174f, 52f),
+                new Vector2(0f, -342f), new Vector2(174f, 56f),
                 "3. PC 3 SIEM",
                 new Color(0.08f, 0.22f, 0.36f, 0.96f),
                 Color.white,
                 () => TeleportAndOpenStation("Teleport_Puesto3_LogsYDefensa", () =>
                     (GameManager.I != null && GameManager.I.mode == SimMode.Defensa)
                         ? CreateQuarantineViewRoutine(2)
-                        : CreateSiemViewRoutine())
+                        : CreateSiemViewRoutine()),
+                "Voice_Hover_QuickTp_PC3"
             );
             CreateInspectionButton(
                 "Btn_NavTablero", panelGO.transform,
-                new Vector2(190f, -328f), new Vector2(188f, 52f),
+                new Vector2(190f, -342f), new Vector2(188f, 56f),
                 "4. TABLERO >",
                 new Color(0.08f, 0.32f, 0.24f, 0.96f),
                 GreenSuccessColor,
-                NavigateToSuspectBoardOrDefense
+                NavigateToSuspectBoardOrDefense,
+                "Voice_Hover_QuickTp_Tablero"
             );
             CreateInspectionButton(
                 "Btn_CerrarInspeccion", panelGO.transform,
-                new Vector2(382f, -328f), new Vector2(162f, 52f),
+                new Vector2(382f, -342f), new Vector2(162f, 56f),
                 "X SALIR",
                 new Color(0.36f, 0.14f, 0.16f, 0.96f),
                 Color.white,
-                CloseOverlay
+                CloseOverlay,
+                "Voice_Nav_SalirPc"
             );
 
             RefreshBottomNavState(0);
@@ -476,23 +528,51 @@ namespace AndesSim.UI
         private void RefreshBottomNavState(int activeStationIndex)
         {
             _activeNavStationIndex = activeStationIndex;
-            bool isDefense = GameManager.I != null && GameManager.I.mode == SimMode.Defensa;
+            SimMode currentMode = GameManager.I != null ? GameManager.I.mode : SimMode.Ataque;
+            bool isDefense = currentMode == SimMode.Defensa;
 
-            ApplyNavButtonVisual(_navPc1Btn, isDefense ? "1. PC 1 SANDBOX" : "1. PC 1 CORREO", activeStationIndex == 1, isDefense);
-            ApplyNavButtonVisual(_navPc2Btn, isDefense ? "2. PC 2 MFA/VLAN" : "2. PC 2 SWIFT", activeStationIndex == 2, isDefense);
-            ApplyNavButtonVisual(_navPc3Btn, isDefense ? "3. PC 3 FIREWALL" : "3. PC 3 SIEM", activeStationIndex == 3, isDefense);
+            bool p1Done = GameManager.I != null && GameManager.I.IsPhaseCompleted(currentMode, 0);
+            bool p2Done = GameManager.I != null && GameManager.I.IsPhaseCompleted(currentMode, 1);
+            bool p3Done = GameManager.I != null && GameManager.I.IsPhaseCompleted(currentMode, 2);
+            int doneCount = (p1Done ? 1 : 0) + (p2Done ? 1 : 0) + (p3Done ? 1 : 0);
+
+            ApplyNavButtonVisual(_navPc1Btn, isDefense ? "1. PC 1 SANDBOX" : "1. PC 1 CORREO", activeStationIndex == 1, p1Done, isDefense);
+            ApplyNavButtonVisual(_navPc2Btn, isDefense ? "2. PC 2 MFA" : "2. PC 2 SWIFT", activeStationIndex == 2, p2Done, isDefense);
+            ApplyNavButtonVisual(_navPc3Btn, isDefense ? "3. PC 3 SIEM" : "3. PC 3 SIEM", activeStationIndex == 3, p3Done, isDefense);
+
+            if (_phaseSummaryText != null)
+            {
+                string modeTag = isDefense ? "DEFENSA" : "ATAQUE";
+                _phaseSummaryText.text = doneCount >= 3
+                    ? $"<b><color=#38F28A>✓ {modeTag}: 3/3 LISTO</color></b>"
+                    : $"<b>{modeTag}: {doneCount}/3 FASES</b>";
+                _phaseSummaryText.color = doneCount >= 3 ? GreenSuccessColor : (isDefense ? CyanNeonAccent : WarningAmberColor);
+            }
+
+            _idleStepGuidance = doneCount >= 3
+                ? "<color=#38F28A><b>3/3 FASES COMPLETADAS:</b></color> Revisa el resumen, prueba el otro modo o ve al Tablero de Sospechosos."
+                : $"<color=#00E5FF><b>PROGRESO ({doneCount}/3):</b></color> Completa las 3 fases en la barra inferior o apunta 0.6s sobre cualquier botón para oír su guía.";
+
+            if (_guideCaptionText != null && (AndesSim.Audio.AudioManager.I == null || !AndesSim.Audio.AudioManager.I.IsNarrating))
+            {
+                _guideCaptionText.text = _idleStepGuidance;
+            }
         }
 
-        private void ApplyNavButtonVisual(GameObject btnGO, string label, bool isActive, bool isDefense)
+        private void ApplyNavButtonVisual(GameObject btnGO, string label, bool isActive, bool isDone, bool isDefense)
         {
             if (btnGO == null) return;
 
             Color bgColor = isActive
-                ? (isDefense ? new Color(0.08f, 0.38f, 0.22f, 0.98f) : new Color(0.10f, 0.36f, 0.50f, 0.98f))
-                : new Color(0.08f, 0.16f, 0.24f, 0.96f);
-            Color textColor = isActive
-                ? (isDefense ? GreenSuccessColor : CyanNeonAccent)
-                : Color.white;
+                ? (isDefense ? new Color(0.08f, 0.40f, 0.24f, 0.98f) : new Color(0.10f, 0.36f, 0.50f, 0.98f))
+                : (isDone ? new Color(0.06f, 0.26f, 0.16f, 0.96f) : new Color(0.08f, 0.16f, 0.24f, 0.96f));
+            Color textColor = isDone
+                ? GreenSuccessColor
+                : (isActive ? (isDefense ? GreenSuccessColor : CyanNeonAccent) : Color.white);
+
+            string statusLine = isDone
+                ? "<size=11.5><color=#38F28A>[✓] COMPLETADA</color></size>"
+                : (isActive ? "<size=11.5><color=#00E5FF>[●] EN CURSO</color></size>" : "<size=11.5><color=#94A3B8>[○] PENDIENTE</color></size>");
 
             Image bg = btnGO.GetComponent<Image>();
             if (bg != null) bg.color = bgColor;
@@ -510,7 +590,7 @@ namespace AndesSim.UI
             TextMeshProUGUI tmp = btnGO.transform.Find("Text")?.GetComponent<TextMeshProUGUI>();
             if (tmp != null)
             {
-                tmp.text = isActive ? $"<b>{label}</b>" : label;
+                tmp.text = $"<b>{label}</b>\n{statusLine}";
                 tmp.color = textColor;
             }
 
@@ -548,6 +628,7 @@ namespace AndesSim.UI
         {
             EnsureOverlayCanvas();
             RefreshBottomNavState(navStationIndex);
+            AndesSim.Audio.AudioManager.I?.SuppressHoverNarrationFor(1.9f);
 
             bool wasAlreadyOpen = _isOpen && _overlayRoot != null && _overlayRoot.activeInHierarchy;
 
@@ -672,7 +753,8 @@ namespace AndesSim.UI
                 new Vector2(-230f, 215f), new Vector2(435f, 48f),
                 "1. LEER CORREO",
                 part1Bg, _emailSubPart == 0 ? CyanNeonAccent : Color.white,
-                () => OpenEmailInspection(0)
+                () => OpenEmailInspection(0),
+                "Voice_06_CorreoParte1"
             );
 
             CreateInspectionButton(
@@ -680,7 +762,8 @@ namespace AndesSim.UI
                 new Vector2(230f, 215f), new Vector2(435f, 48f),
                 "2. MARCAR LAS 3 PISTAS",
                 part2Bg, _emailSubPart == 1 ? WarningAmberColor : Color.white,
-                () => OpenEmailInspection(1)
+                () => OpenEmailInspection(1),
+                "Voice_07_CorreoParte2"
             );
 
             if (_emailSubPart == 0)
@@ -701,7 +784,8 @@ namespace AndesSim.UI
                     "SIGUIENTE: MARCAR 3 PISTAS >",
                     new Color(0.10f, 0.34f, 0.44f, 0.98f),
                     CyanNeonAccent,
-                    () => OpenEmailInspection(1)
+                    () => OpenEmailInspection(1),
+                    "Voice_07_CorreoParte2"
                 );
 
                 CreateInspectionButton(
@@ -710,7 +794,8 @@ namespace AndesSim.UI
                     "EJECUTAR ADJUNTO (ATAQUE) >",
                     new Color(0.48f, 0.12f, 0.14f, 0.98f),
                     Color.white,
-                    TriggerAttackInfectionSequence
+                    TriggerAttackInfectionSequence,
+                    "Voice_Hover_ModoAtaque"
                 );
             }
             else
@@ -722,15 +807,15 @@ namespace AndesSim.UI
 
                 CreateSignalButton("Btn_Signal1", emailPanel.transform, new Vector2(-300f, 70f), new Vector2(285f, 108f),
                     "<b>1. DOMINIO FALSO</b>\n<size=15><color=#FFA940>@career-applicants</color></size>",
-                    PhishingInspector.SignalRemitenteId);
+                    PhishingInspector.SignalRemitenteId, "Voice_Clue_DominioFalso");
 
                 CreateSignalButton("Btn_Signal2", emailPanel.transform, new Vector2(0f, 70f), new Vector2(285f, 108f),
                     "<b>2. URGENCIA</b>\n<size=15><color=#FFA940>Presión inmediata</color></size>",
-                    PhishingInspector.SignalUrgenciaId);
+                    PhishingInspector.SignalUrgenciaId, "Voice_Clue_Urgencia");
 
                 CreateSignalButton("Btn_Signal3", emailPanel.transform, new Vector2(300f, 70f), new Vector2(285f, 108f),
                     "<b>3. ARCHIVO .SCR</b>\n<size=15><color=#FFA940>IP 185.130.44.82</color></size>",
-                    PhishingInspector.SignalEnlaceId);
+                    PhishingInspector.SignalEnlaceId, "Voice_Clue_ArchivoScr");
 
                 CreateInspectionButton(
                     "Btn_AttackOpenLink", emailPanel.transform,
@@ -738,7 +823,8 @@ namespace AndesSim.UI
                     "<color=#FF5A4E><b>SIMULAR ATAQUE (IR A PC 2) ></b></color>",
                     new Color(0.48f, 0.12f, 0.14f, 0.98f),
                     Color.white,
-                    TriggerAttackInfectionSequence
+                    TriggerAttackInfectionSequence,
+                    "Voice_Hover_ModoAtaque"
                 );
 
                 CreateInspectionButton(
@@ -747,7 +833,8 @@ namespace AndesSim.UI
                     "<color=#38F28A><b>MODO DEFENSA (PROTEGER RED) ></b></color>",
                     new Color(0.08f, 0.34f, 0.20f, 0.98f),
                     Color.white,
-                    () => RunSequentialOverlayAction(SwitchModeAndOpenQuarantineRoutine(0))
+                    () => RunSequentialOverlayAction(SwitchModeAndOpenQuarantineRoutine(0)),
+                    "Voice_Hover_ModoDefensa"
                 );
 
                 CreateInspectionButton(
@@ -756,7 +843,8 @@ namespace AndesSim.UI
                     "VER POST-IT DE CLAVES EN PC 1 >",
                     new Color(0.13f, 0.25f, 0.40f, 0.96f),
                     CyanNeonAccent,
-                    OpenCredentialsInspection
+                    OpenCredentialsInspection,
+                    "Voice_13_PostItEvidencia"
                 );
             }
 
@@ -789,12 +877,15 @@ namespace AndesSim.UI
             RectTransform fillRect = null;
             string progressDoneText = string.Empty;
             string completedHintText = string.Empty;
+            string stepIntroVoice = step == 0
+                ? "Voice_Def_PC1_Intro"
+                : (step == 1 ? "Voice_Def_PC2_Intro" : "Voice_Def_PC3_Intro");
 
             yield return StartCoroutine(TransitionToViewRoutine(
                 step + 1,
                 () => BuildDefenseView(step, out statusTmp, out defHintTmp, out fillRect, out progressDoneText, out completedHintText),
                 () => PlayDefenseStepVerifyRoutine(step, statusTmp, defHintTmp, fillRect, progressDoneText, completedHintText),
-                "Voice_12_CuarentenaSandbox"
+                stepIntroVoice
             ));
         }
 
@@ -962,13 +1053,33 @@ namespace AndesSim.UI
 
             completedHintText = "Haz clic en los 3 controles para verificar cómo protegen esta PC (0/3 verificadas):";
 
+            string chk1Narration, chk2Narration, chk3Narration;
+            if (step == 0)
+            {
+                chk1Narration = "Voice_Def_PC1_Chk1_Sandbox";
+                chk2Narration = "Voice_Def_PC1_Chk2_ReporteSoc";
+                chk3Narration = "Voice_Def_PC1_Chk3_SinEjecucion";
+            }
+            else if (step == 1)
+            {
+                chk1Narration = "Voice_Def_PC2_Chk1_Mfa";
+                chk2Narration = "Voice_Def_PC2_Chk2_Vlan";
+                chk3Narration = "Voice_Def_PC2_Chk3_GiroBloqueado";
+            }
+            else
+            {
+                chk1Narration = "Voice_Def_PC3_Chk1_Firewall";
+                chk2Narration = "Voice_Def_PC3_Chk2_AlertaSiem";
+                chk3Narration = "Voice_Def_PC3_Chk3_AuditoriaOk";
+            }
+
             BindOptionChecklistCounter(
                 defHintTmp,
                 "Haz clic en los 3 controles para verificar cómo protegen esta PC",
                 defCompletedMsg,
-                (qPanel.transform, "Btn_DefCheck1", new Vector2(-295f, -40f), new Vector2(280f, 80f), opt1Title, opt1Desc),
-                (qPanel.transform, "Btn_DefCheck2", new Vector2(0f, -40f), new Vector2(280f, 80f), opt2Title, opt2Desc),
-                (qPanel.transform, "Btn_DefCheck3", new Vector2(295f, -40f), new Vector2(280f, 80f), opt3Title, opt3Desc)
+                (qPanel.transform, "Btn_DefCheck1", new Vector2(-295f, -40f), new Vector2(280f, 80f), opt1Title, opt1Desc, chk1Narration),
+                (qPanel.transform, "Btn_DefCheck2", new Vector2(0f, -40f), new Vector2(280f, 80f), opt2Title, opt2Desc, chk2Narration),
+                (qPanel.transform, "Btn_DefCheck3", new Vector2(295f, -40f), new Vector2(280f, 80f), opt3Title, opt3Desc, chk3Narration)
             );
             defHintTmp.text = "<color=#94A3B8>Verificando controles automáticos...</color>";
 
@@ -981,7 +1092,8 @@ namespace AndesSim.UI
                     "<color=#38F28A><b>CONTINUAR A PC 2: VER PROTECCIÓN SWIFT Y MFA ></b></color>",
                     new Color(0.08f, 0.36f, 0.22f, 0.98f),
                     Color.white,
-                    () => TeleportAndOpenStation("Teleport_Puesto2_Analista", () => CreateQuarantineViewRoutine(1))
+                    () => TeleportAndOpenStation("Teleport_Puesto2_Analista", () => CreateQuarantineViewRoutine(1)),
+                    "Voice_Hover_QuickTp_PC2"
                 );
             }
             else if (step == 1)
@@ -992,7 +1104,8 @@ namespace AndesSim.UI
                     "< VOLVER A PC 1 (SANDBOX)",
                     new Color(0.12f, 0.24f, 0.34f, 0.98f),
                     Color.white,
-                    () => TeleportAndOpenStation("Teleport_Puesto1_Carla", () => CreateQuarantineViewRoutine(0))
+                    () => TeleportAndOpenStation("Teleport_Puesto1_Carla", () => CreateQuarantineViewRoutine(0)),
+                    "Voice_Hover_QuickTp_PC1"
                 );
 
                 CreateInspectionButton(
@@ -1001,7 +1114,8 @@ namespace AndesSim.UI
                     "<color=#38F28A><b>CONTINUAR A PC 3: VER SIEM Y FIREWALL ></b></color>",
                     new Color(0.08f, 0.36f, 0.22f, 0.98f),
                     Color.white,
-                    () => TeleportAndOpenStation("Teleport_Puesto3_LogsYDefensa", () => CreateQuarantineViewRoutine(2))
+                    () => TeleportAndOpenStation("Teleport_Puesto3_LogsYDefensa", () => CreateQuarantineViewRoutine(2)),
+                    "Voice_Hover_QuickTp_PC3"
                 );
             }
             else
@@ -1012,7 +1126,8 @@ namespace AndesSim.UI
                     "IR A PIZARRA DE SOSPECHOSOS >",
                     new Color(0.08f, 0.28f, 0.38f, 0.98f),
                     CyanNeonAccent,
-                    NavigateToSuspectBoardOrDefense
+                    NavigateToSuspectBoardOrDefense,
+                    "Voice_Hover_QuickTp_Tablero"
                 );
 
                 CreateInspectionButton(
@@ -1032,7 +1147,8 @@ namespace AndesSim.UI
                         {
                             GameManager.I.EndScenario();
                         }
-                    })
+                    }),
+                    "Voice_21_FinalDefensa"
                 );
             }
 
@@ -1060,6 +1176,7 @@ namespace AndesSim.UI
             if (fillRect != null) fillRect.sizeDelta = new Vector2(780f, 0f);
             if (statusTmp != null) statusTmp.text = progressDoneText;
             if (defHintTmp != null) defHintTmp.text = unlockedHintText;
+            GameManager.I?.MarkPhaseCompleted(SimMode.Defensa, step);
         }
 
         public void TriggerAttackInfectionSequence()
@@ -1174,7 +1291,8 @@ namespace AndesSim.UI
                 "VER POST-IT DE CLAVES",
                 new Color(0.14f, 0.24f, 0.36f, 0.98f),
                 WarningAmberColor,
-                OpenCredentialsInspection
+                OpenCredentialsInspection,
+                "Voice_13_PostItEvidencia"
             );
 
             CreateInspectionButton(
@@ -1183,7 +1301,8 @@ namespace AndesSim.UI
                 "<color=#00E5FF><b>CONTINUAR A PC 2: TERMINAL SWIFT ></b></color>",
                 new Color(0.08f, 0.34f, 0.44f, 0.98f),
                 Color.white,
-                () => TeleportAndOpenStation("Teleport_Puesto2_Analista", CreateSwiftViewRoutine)
+                () => TeleportAndOpenStation("Teleport_Puesto2_Analista", CreateSwiftViewRoutine),
+                "Voice_Hover_QuickTp_PC2"
             );
 
             _activeContentPanel = infectPanel;
@@ -1235,6 +1354,7 @@ namespace AndesSim.UI
                 p2Tmp.color = Color.white;
                 p2Tmp.text = "<b>2. PC 2 SWIFT</b>\n<color=#00E5FF><b>HAZ CLIC PARA IR ></b></color>";
             }
+            GameManager.I?.MarkPhaseCompleted(SimMode.Ataque, 0);
         }
 
         public void OpenAttackResultSummary()
@@ -1281,7 +1401,8 @@ namespace AndesSim.UI
                 "<color=#38F28A><b>VER MODO DEFENSA (PC 1) ></b></color>",
                 new Color(0.08f, 0.35f, 0.20f, 0.98f),
                 Color.white,
-                () => RunSequentialOverlayAction(SwitchModeAndTeleportRoutine(SimMode.Defensa, "Teleport_Puesto1_Carla", () => CreateQuarantineViewRoutine(0)))
+                () => RunSequentialOverlayAction(SwitchModeAndTeleportRoutine(SimMode.Defensa, "Teleport_Puesto1_Carla", () => CreateQuarantineViewRoutine(0))),
+                "Voice_Hover_ProbarDefensa"
             );
 
             CreateInspectionButton(
@@ -1290,7 +1411,8 @@ namespace AndesSim.UI
                 "IR AL TABLERO >",
                 new Color(0.10f, 0.30f, 0.42f, 0.98f),
                 CyanNeonAccent,
-                NavigateToSuspectBoardOrDefense
+                NavigateToSuspectBoardOrDefense,
+                "Voice_Hover_VerSospechosos"
             );
 
             CreateInspectionButton(
@@ -1306,7 +1428,8 @@ namespace AndesSim.UI
                     {
                         GameManager.I.EndScenario();
                     }
-                })
+                }),
+                "Voice_20_FinalAtaque"
             );
 
             _activeContentPanel = robPanel;
@@ -1327,6 +1450,7 @@ namespace AndesSim.UI
             if (GameManager.I != null)
             {
                 GameManager.I.RegisterEvidence("Evidencia_PostIt");
+                GameManager.I.MarkPhaseCompleted(SimMode.Ataque, 0);
             }
 
             SetHeaderTheme(
@@ -1371,7 +1495,8 @@ namespace AndesSim.UI
                 "< VOLVER AL CORREO (PC 1)",
                 new Color(0.14f, 0.24f, 0.36f, 0.98f),
                 Color.white,
-                () => OpenEmailInspection(1)
+                () => OpenEmailInspection(1),
+                "Voice_07_CorreoParte2"
             );
 
             CreateInspectionButton(
@@ -1380,7 +1505,8 @@ namespace AndesSim.UI
                 "CONTINUAR A PC 2 (TERMINAL SWIFT) >",
                 new Color(0.10f, 0.38f, 0.22f, 0.98f),
                 GreenSuccessColor,
-                () => TeleportAndOpenStation("Teleport_Puesto2_Analista", CreateSwiftViewRoutine)
+                () => TeleportAndOpenStation("Teleport_Puesto2_Analista", CreateSwiftViewRoutine),
+                "Voice_Hover_QuickTp_PC2"
             );
 
             _activeContentPanel = credPanel;
@@ -1431,10 +1557,11 @@ namespace AndesSim.UI
                 swiftHintTmp,
                 "Haz clic en las 3 fallas que permitieron el salto a esta PC",
                 "<color=#38F28A><b>✓ 3/3 FALLAS VERIFICADAS · Haz clic abajo para continuar a PC 3 ></b></color>",
-                (swiftPanel.transform, "Btn_OptSwift1", new Vector2(-295f, -30f), new Vector2(280f, 82f), "1. DESTINO ANÓMALO", "RCBC Makati Filipinas"),
-                (swiftPanel.transform, "Btn_OptSwift2", new Vector2(0f, -30f), new Vector2(280f, 82f), "2. RED PLANA EXPUESTA", "Sin VLAN con PC 1"),
-                (swiftPanel.transform, "Btn_OptSwift3", new Vector2(295f, -30f), new Vector2(280f, 82f), "3. SIN TOKEN MFA", "Solo usó clave del Post-It")
+                (swiftPanel.transform, "Btn_OptSwift1", new Vector2(-295f, -30f), new Vector2(280f, 82f), "1. DESTINO ANÓMALO", "RCBC Makati Filipinas", "Voice_Swift_Fail1_Destino"),
+                (swiftPanel.transform, "Btn_OptSwift2", new Vector2(0f, -30f), new Vector2(280f, 82f), "2. RED PLANA EXPUESTA", "Sin VLAN con PC 1", "Voice_Swift_Fail2_RedPlana"),
+                (swiftPanel.transform, "Btn_OptSwift3", new Vector2(295f, -30f), new Vector2(280f, 82f), "3. SIN TOKEN MFA", "Solo usó clave del Post-It", "Voice_Swift_Fail3_SinMfa")
             );
+            GameManager.I?.MarkPhaseCompleted(SimMode.Ataque, 1);
 
             // Botones de acción inferior
             CreateInspectionButton(
@@ -1443,7 +1570,8 @@ namespace AndesSim.UI
                 "<color=#FF5A4E><b>EJECUTAR GIRO Y PASAR A PC 3 (SIEM) ></b></color>",
                 new Color(0.48f, 0.12f, 0.14f, 0.98f),
                 Color.white,
-                () => RunSequentialOverlayAction(SwiftTransferAndAdvanceToPc3Routine(swiftTableTmp))
+                () => RunSequentialOverlayAction(SwiftTransferAndAdvanceToPc3Routine(swiftTableTmp)),
+                "Voice_Swift_EjecutarGiro"
             );
 
             CreateInspectionButton(
@@ -1452,7 +1580,8 @@ namespace AndesSim.UI
                 "<color=#38F28A><b>VER DEFENSA EN PC 2 (TOKEN MFA) ></b></color>",
                 new Color(0.08f, 0.34f, 0.20f, 0.98f),
                 GreenSuccessColor,
-                () => RunSequentialOverlayAction(SwitchModeAndOpenQuarantineRoutine(1))
+                () => RunSequentialOverlayAction(SwitchModeAndOpenQuarantineRoutine(1)),
+                "Voice_Def_PC2_Intro"
             );
 
             _activeContentPanel = swiftPanel;
@@ -1460,6 +1589,8 @@ namespace AndesSim.UI
 
         private IEnumerator SwiftTransferAndAdvanceToPc3Routine(TextMeshProUGUI swiftTableTmp)
         {
+            AndesSim.Audio.AudioManager.I?.PlayNarration("Voice_Swift_EjecutarGiro", true, 1.0f);
+            GameManager.I?.MarkPhaseCompleted(SimMode.Ataque, 1);
             if (InfectionSpreadVisualizer.I != null && !InfectionSpreadVisualizer.I.HasPlayed)
             {
                 InfectionSpreadVisualizer.I.PlayInfectionSequence();
@@ -1500,6 +1631,7 @@ namespace AndesSim.UI
             if (GameManager.I != null)
             {
                 GameManager.I.RegisterEvidence("Evidencia_LogAccesos");
+                GameManager.I.MarkPhaseCompleted(SimMode.Ataque, 2);
             }
 
             SetHeaderTheme(
@@ -1535,9 +1667,9 @@ namespace AndesSim.UI
                 siemHintTmp,
                 "Haz clic en los 3 indicadores de compromiso registrados en el SIEM",
                 "<color=#38F28A><b>✓ 3/3 INDICADORES VERIFICADOS · Haz clic abajo en Resumen o Modo Defensa ></b></color>",
-                (siemPanel.transform, "Btn_OptSiem1", new Vector2(-295f, -30f), new Vector2(280f, 82f), "1. IP HOSTIL C2", "185.130.44.82"),
-                (siemPanel.transform, "Btn_OptSiem2", new Vector2(0f, -30f), new Vector2(280f, 82f), "2. PROCESO INYECTADO", "svchost_upd.exe (PID 4820)"),
-                (siemPanel.transform, "Btn_OptSiem3", new Vector2(295f, -30f), new Vector2(280f, 82f), "3. CANAL SSL/443", "Túnel cifrado malicioso")
+                (siemPanel.transform, "Btn_OptSiem1", new Vector2(-295f, -30f), new Vector2(280f, 82f), "1. IP HOSTIL C2", "185.130.44.82", "Voice_Siem_Ind1_IpC2"),
+                (siemPanel.transform, "Btn_OptSiem2", new Vector2(0f, -30f), new Vector2(280f, 82f), "2. PROCESO INYECTADO", "svchost_upd.exe (PID 4820)", "Voice_Siem_Ind2_Svchost"),
+                (siemPanel.transform, "Btn_OptSiem3", new Vector2(295f, -30f), new Vector2(280f, 82f), "3. CANAL SSL/443", "Túnel cifrado malicioso", "Voice_Siem_Ind3_Ssl443")
             );
 
             // Botones inferiores bien espaciados sin superposición
@@ -1547,7 +1679,8 @@ namespace AndesSim.UI
                 "<color=#FF5A4E><b>VER RESUMEN DEL ATAQUE (US$ 81M) ></b></color>",
                 new Color(0.46f, 0.12f, 0.14f, 0.98f),
                 Color.white,
-                OpenAttackResultSummary
+                OpenAttackResultSummary,
+                "Voice_11_RoboConsumado"
             );
 
             CreateInspectionButton(
@@ -1556,7 +1689,8 @@ namespace AndesSim.UI
                 "<color=#38F28A><b>INICIAR RECORRIDO MODO DEFENSA ></b></color>",
                 new Color(0.08f, 0.35f, 0.20f, 0.98f),
                 GreenSuccessColor,
-                () => RunSequentialOverlayAction(SwitchModeAndTeleportRoutine(SimMode.Defensa, "Teleport_Puesto1_Carla", () => CreateQuarantineViewRoutine(0)))
+                () => RunSequentialOverlayAction(SwitchModeAndTeleportRoutine(SimMode.Defensa, "Teleport_Puesto1_Carla", () => CreateQuarantineViewRoutine(0))),
+                "Voice_Hover_ProbarDefensa"
             );
 
             _activeContentPanel = siemPanel;
@@ -1736,6 +1870,7 @@ namespace AndesSim.UI
 
         private void NavigateToSuspectBoardOrDefense()
         {
+            AndesSim.Audio.AudioManager.I?.PlayNarration("Voice_Nav_IrTablero", true, 1.0f);
             GameObject tpObj = GameObject.Find("Teleport_TableroSospechosos");
             TeleportPoint tp = tpObj != null ? tpObj.GetComponent<TeleportPoint>() : null;
             if (PlayerTeleportController.I != null && tp != null)
@@ -1748,6 +1883,7 @@ namespace AndesSim.UI
 
         private void NavigateToMainMenu()
         {
+            AndesSim.Audio.AudioManager.I?.PlayNarration("Voice_Nav_MenuVr", true, 1.0f);
             CloseOverlayWithCallback(() =>
             {
                 if (VrStartMenuController.I != null)
@@ -1788,6 +1924,7 @@ namespace AndesSim.UI
 
         public void CloseOverlay()
         {
+            AndesSim.Audio.AudioManager.I?.PlayNarration("Voice_Nav_SalirPc", true, 1.0f);
             CloseOverlayWithCallback(null);
         }
 
@@ -1871,6 +2008,7 @@ namespace AndesSim.UI
             if (AndesSim.Audio.AudioManager.I != null)
             {
                 AndesSim.Audio.AudioManager.I.PlayGazeClick();
+                AndesSim.Audio.AudioManager.I.PlayNarration("Voice_Nav_Zoom", true, 1.5f);
             }
 
             if (gameObject.activeInHierarchy && _isOpen)
@@ -2012,221 +2150,28 @@ namespace AndesSim.UI
 
         private void SuppressSceneObstructionsForOverlay()
         {
-            InfectionSpreadVisualizer.I?.SetVisualsSuppressedForInspection(true);
-
-            if (!_sceneObstructionsSuppressed)
-            {
-                _sceneObstructionsSuppressed = true;
-
-                // Ocultar todos los monitores físicos, pantallas World Space, palancas, balizas y paneles externos
-                SuppressAllRootsOfType<InteractiveMonitorController>();
-                SuppressAllRootsOfType<PhysicalDefenseSwitchLever>();
-                SuppressAllRootsOfType<AccessLogTerminal>();
-                SuppressAllRootsOfType<DefenseControl>();
-                SuppressAllRootsOfType<EvidenceItem>();
-                SuppressAllRootsOfType<PhishingSignalHotspot>();
-                SuppressAllRootsOfType<HolographicDataBeacon>();
-                SuppressAllRootsOfType<PostItCredenciales>();
-                SuppressAllRootsOfType<TokenMfaBoveda>();
-                SuppressAllRootsOfType<TelefonoAnexoSoc>();
-                SuppressAllRootsOfType<CredencialesDeskDrawer>();
-                SuppressAllRootsOfType<DefenseTerminalController>();
-                SuppressAllRootsOfType<TeleportPoint>();
-                SuppressAllRootsOfType<SuspectBoardVR>();
-                SuppressAllRootsOfType<EndScenarioPanelUI>();
-                SuppressAllRootsOfType<CreditsAndEthicsModalUI>();
-            }
-
-            // Barrido espacial ampliado en el corredor cámara -> HUD para ocultar mobiliario/mamparas que invadan la vista
-            SuppressNearbyObstructionsInViewCorridor();
-        }
-
-        private void SuppressAllRootsOfType<T>() where T : Component
-        {
-            T[] items = FindObjectsByType<T>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
-            for (int i = 0; i < items.Length; i++)
-            {
-                if (items[i] != null)
-                {
-                    SuppressHierarchyComponents(items[i].gameObject);
-                }
-            }
+            if (_overlayRoot == null) return;
+            Vector3 forward = _anchorForward.sqrMagnitude > 0.001f
+                ? _anchorForward.normalized
+                : (_targetCamera != null ? _targetCamera.transform.forward : Vector3.forward);
+            VrSceneObstructionHelper.PushScope(_overlayRoot.transform, _targetCamera != null ? _targetCamera.transform : null, _overlayRoot.transform.position, forward);
         }
 
         private void SuppressNearbyObstructionsInViewCorridor()
         {
-            if (_overlayRoot == null || _targetCamera == null) return;
-
-            Vector3 camPos = _targetCamera.transform.position;
-            Vector3 panelCenter = _overlayRoot.transform.position;
-            Vector3 forward = _anchorForward.sqrMagnitude > 0.001f ? _anchorForward.normalized : _targetCamera.transform.forward;
-            Vector3 corridorEnd = panelCenter + (forward * 1.25f);
-
-            Renderer[] renderers = FindObjectsByType<Renderer>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
-            for (int i = 0; i < renderers.Length; i++)
-            {
-                Renderer r = renderers[i];
-                if (r == null || !r.enabled || ShouldSkipSuppressionTransform(r.transform)) continue;
-                if (IsBoundsObstructingOverlay(r.bounds, r.transform, camPos, panelCenter, forward, corridorEnd))
-                {
-                    SuppressComponent(r, _suppressedRenderers, c => c.enabled, (c, v) => c.enabled = v);
-                }
-            }
-
-            Collider[] colliders = FindObjectsByType<Collider>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
-            for (int i = 0; i < colliders.Length; i++)
-            {
-                Collider col = colliders[i];
-                if (col == null || !col.enabled || ShouldSkipSuppressionTransform(col.transform)) continue;
-                if (IsBoundsObstructingOverlay(col.bounds, col.transform, camPos, panelCenter, forward, corridorEnd))
-                {
-                    SuppressComponent(col, _suppressedColliders, c => c.enabled, (c, v) => c.enabled = v);
-                }
-            }
-        }
-
-        private void SuppressHierarchyComponents(GameObject root)
-        {
-            if (root == null || ShouldSkipSuppressionTransform(root.transform)) return;
-
-            SuppressComponentsInChildren(root, _suppressedRenderers, c => c.enabled, (c, v) => c.enabled = v);
-            SuppressComponentsInChildren(root, _suppressedCanvases, c => c.enabled, (c, v) => c.enabled = v);
-            SuppressComponentsInChildren(root, _suppressedColliders, c => c.enabled, (c, v) => c.enabled = v);
-            SuppressComponentsInChildren(root, _suppressedColliders2D, c => c.enabled, (c, v) => c.enabled = v);
-            SuppressComponentsInChildren(root, _suppressedLights, c => c.enabled, (c, v) => c.enabled = v);
-        }
-
-        private void SuppressComponent<T>(T component, List<T> restoreList, Func<T, bool> isEnabled, Action<T, bool> setEnabled) where T : Component
-        {
-            if (component == null || !isEnabled(component) || ShouldSkipSuppressionTransform(component.transform))
-            {
-                return;
-            }
-
-            if (!_suppressedComponentIds.Add(component.GetInstanceID()))
-            {
-                return;
-            }
-
-            setEnabled(component, false);
-            restoreList.Add(component);
-        }
-
-        private void SuppressComponentsInChildren<T>(GameObject root, List<T> restoreList, Func<T, bool> isEnabled, Action<T, bool> setEnabled) where T : Component
-        {
-            if (root == null) return;
-            T[] items = root.GetComponentsInChildren<T>(false);
-            for (int i = 0; i < items.Length; i++)
-            {
-                SuppressComponent(items[i], restoreList, isEnabled, setEnabled);
-            }
+            if (_overlayRoot == null) return;
+            Vector3 forward = _anchorForward.sqrMagnitude > 0.001f
+                ? _anchorForward.normalized
+                : (_targetCamera != null ? _targetCamera.transform.forward : Vector3.forward);
+            VrSceneObstructionHelper.RefreshCorridor(_overlayRoot.transform, _targetCamera != null ? _targetCamera.transform : null, _overlayRoot.transform.position, forward);
         }
 
         private void RestoreSceneObstructionsAfterOverlay()
         {
-            InfectionSpreadVisualizer.I?.SetVisualsSuppressedForInspection(false);
-
-            RestoreComponents(_suppressedRenderers, (c, v) => c.enabled = v);
-            RestoreComponents(_suppressedCanvases, (c, v) => c.enabled = v);
-            RestoreComponents(_suppressedColliders, (c, v) => c.enabled = v);
-            RestoreComponents(_suppressedColliders2D, (c, v) => c.enabled = v);
-            RestoreComponents(_suppressedLights, (c, v) => c.enabled = v);
-
-            _suppressedComponentIds.Clear();
-            _sceneObstructionsSuppressed = false;
-        }
-
-        private static void RestoreComponents<T>(List<T> restoreList, Action<T, bool> setEnabled) where T : Component
-        {
-            for (int i = 0; i < restoreList.Count; i++)
+            if (_overlayRoot != null)
             {
-                T item = restoreList[i];
-                if (item != null)
-                {
-                    setEnabled(item, true);
-                }
+                VrSceneObstructionHelper.PopScope(_overlayRoot.transform);
             }
-            restoreList.Clear();
-        }
-
-        private bool ShouldSkipSuppressionTransform(Transform t)
-        {
-            if (t == null) return true;
-            if (_overlayRoot != null && (t == _overlayRoot.transform || t.IsChildOf(_overlayRoot.transform))) return true;
-            if (PlayerTeleportController.I != null && (t == PlayerTeleportController.I.transform || t.IsChildOf(PlayerTeleportController.I.transform))) return true;
-            if (_targetCamera != null && (t == _targetCamera.transform || t.IsChildOf(_targetCamera.transform))) return true;
-            if (t.GetComponentInParent<CardboardReticleAdapter>() != null) return true;
-
-            string n = t.name;
-            return n.IndexOf("CardboardReticle", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                   n.IndexOf("PlayerBlinkFader", StringComparison.OrdinalIgnoreCase) >= 0;
-        }
-
-        private static bool IsBoundsObstructingOverlay(Bounds bounds, Transform objTransform, Vector3 camPos, Vector3 panelCenter, Vector3 forward, Vector3 corridorEnd)
-        {
-            bool isFloorOrCeilingLike = (bounds.max.y < 0.25f || bounds.min.y > 2.35f) && bounds.size.x > 2.5f && bounds.size.z > 2.5f;
-            if (isFloorOrCeilingLike) return false;
-
-            Vector3 closestToPanel = bounds.ClosestPoint(panelCenter);
-            if (bounds.Contains(panelCenter) || Vector3.Distance(closestToPanel, panelCenter) <= 0.50f)
-            {
-                return true;
-            }
-
-            bool isNamedProp = IsWorkstationOrFurniturePropName(objTransform);
-            if (bounds.size.magnitude > 7.5f || (bounds.size.magnitude > 4.2f && !isNamedProp))
-            {
-                return false;
-            }
-
-            if (Vector3.Distance(closestToPanel, panelCenter) <= 0.85f) return true;
-
-            if (isNamedProp)
-            {
-                Vector3 toProp = (bounds.center - camPos);
-                float distToCam = toProp.magnitude;
-                if (distToCam <= 2.20f && distToCam > 0.01f && Vector3.Dot(forward, toProp / distToCam) > 0.15f)
-                {
-                    return true;
-                }
-            }
-
-            Vector3 seg = corridorEnd - camPos;
-            float segLenSq = seg.sqrMagnitude;
-            if (segLenSq <= 0.0001f) return false;
-
-            Vector3 closestToCam = bounds.ClosestPoint(camPos);
-            float tCam = Mathf.Clamp01(Vector3.Dot(closestToCam - camPos, seg) / segLenSq);
-            if (Vector3.Distance(closestToCam, camPos + seg * tCam) <= 0.82f) return true;
-
-            float tPanel = Mathf.Clamp01(Vector3.Dot(closestToPanel - camPos, seg) / segLenSq);
-            return Vector3.Distance(closestToPanel, camPos + seg * tPanel) <= 0.82f;
-        }
-
-        private static readonly string[] DeskPropKeywords =
-        {
-            "monitor", "screen", "pantalla", "desk", "escritorio", "chair", "silla",
-            "keyboard", "teclado", "mouse", "phone", "telefono", "postit", "token",
-            "lever", "palanca", "cajon", "drawer", "consola", "partition", "mampara",
-            "cubicle", "lamp", "mug", "cup", "pc_", "cpu"
-        };
-
-        private static bool IsWorkstationOrFurniturePropName(Transform t)
-        {
-            Transform cur = t;
-            for (int depth = 0; depth < 3 && cur != null; depth++)
-            {
-                string n = cur.name;
-                for (int k = 0; k < DeskPropKeywords.Length; k++)
-                {
-                    if (n.IndexOf(DeskPropKeywords[k], StringComparison.OrdinalIgnoreCase) >= 0)
-                    {
-                        return true;
-                    }
-                }
-                cur = cur.parent;
-            }
-            return false;
         }
 
         private void ClearActiveContent()
@@ -2316,7 +2261,7 @@ namespace AndesSim.UI
             return sb.ToString().Trim();
         }
 
-        private GameObject CreateInspectionButton(string name, Transform parent, Vector2 pos, Vector2 size, string text, Color bgColor, Color textColor, Action onClick)
+        private GameObject CreateInspectionButton(string name, Transform parent, Vector2 pos, Vector2 size, string text, Color bgColor, Color textColor, Action onClick, string hoverNarrationKey = null)
         {
             GameObject btnGO = new GameObject(name);
             btnGO.transform.SetParent(parent, false);
@@ -2353,6 +2298,7 @@ namespace AndesSim.UI
 
             GazeInteractable gaze = btnGO.AddComponent<GazeInteractable>();
             gaze.interactableLabel = StripRichTextTags(text);
+            if (!string.IsNullOrEmpty(hoverNarrationKey)) gaze.ConfigureNarration(hoverNarrationKey);
             if (onClick != null) gaze.onClick.AddListener(() => invokeOncePerFrame());
 
             HolographicCardHover hover = btnGO.AddComponent<HolographicCardHover>();
@@ -2377,7 +2323,7 @@ namespace AndesSim.UI
             TextMeshProUGUI hintLabel,
             string pendingPrefix,
             string completedMessage,
-            params (Transform parent, string name, Vector2 pos, Vector2 size, string title, string detail)[] items)
+            params (Transform parent, string name, Vector2 pos, Vector2 size, string title, string detail, string narrationKey)[] items)
         {
             int total = items.Length;
             int checkedCount = 0;
@@ -2395,7 +2341,7 @@ namespace AndesSim.UI
             for (int i = 0; i < total; i++)
             {
                 var item = items[i];
-                CreateOptionCheckButton(item.name, item.parent, item.pos, item.size, item.title, item.detail, isChecked =>
+                CreateOptionCheckButton(item.name, item.parent, item.pos, item.size, item.title, item.detail, item.narrationKey, isChecked =>
                 {
                     checkedCount = Mathf.Clamp(checkedCount + (isChecked ? 1 : -1), 0, total);
                     RefreshHint();
@@ -2403,7 +2349,7 @@ namespace AndesSim.UI
             }
         }
 
-        private void CreateOptionCheckButton(string name, Transform parent, Vector2 pos, Vector2 size, string title, string detail, Action<bool> onCheckedChanged = null)
+        private void CreateOptionCheckButton(string name, Transform parent, Vector2 pos, Vector2 size, string title, string detail, string narrationKey = null, Action<bool> onCheckedChanged = null)
         {
             GameObject btnGO = new GameObject(name);
             btnGO.transform.SetParent(parent, false);
@@ -2430,6 +2376,7 @@ namespace AndesSim.UI
             GazeInteractable gaze = btnGO.AddComponent<GazeInteractable>();
             gaze.interactableLabel = title;
             gaze.dwellTime = 1.0f;
+            if (!string.IsNullOrEmpty(narrationKey)) gaze.ConfigureNarration(narrationKey);
 
             btnGO.AddComponent<HolographicCardHover>().Configure(1.04f, 14f);
 
@@ -2459,7 +2406,14 @@ namespace AndesSim.UI
                     bg.color = new Color(0.08f, 0.35f, 0.20f, 0.98f);
                     ol.effectColor = GreenSuccessColor;
                     tmp.text = $"[✓] <b><color=#38F28A>{title}</color></b>\n<size=15><color=#E2E8F0>{detail}</color></size>";
-                    if (AndesSim.Audio.AudioManager.I != null) AndesSim.Audio.AudioManager.I.PlayEvidenceFound();
+                    if (AndesSim.Audio.AudioManager.I != null)
+                    {
+                        AndesSim.Audio.AudioManager.I.PlayEvidenceFound();
+                        if (!string.IsNullOrEmpty(narrationKey))
+                        {
+                            AndesSim.Audio.AudioManager.I.PlayNarration(narrationKey, true, 1.0f);
+                        }
+                    }
                 }
                 else
                 {
@@ -2496,7 +2450,7 @@ namespace AndesSim.UI
             }
         }
 
-        private void CreateSignalButton(string name, Transform parent, Vector2 pos, Vector2 size, string text, string signalId)
+        private void CreateSignalButton(string name, Transform parent, Vector2 pos, Vector2 size, string text, string signalId, string hoverNarrationKey = null)
         {
             GameObject btnGO = new GameObject(name);
             btnGO.transform.SetParent(parent, false);
@@ -2519,6 +2473,7 @@ namespace AndesSim.UI
             GazeInteractable gaze = btnGO.AddComponent<GazeInteractable>();
             gaze.interactableLabel = $"Inspeccionar {signalId}";
             gaze.dwellTime = 1.0f;
+            if (!string.IsNullOrEmpty(hoverNarrationKey)) gaze.ConfigureNarration(string.Empty, hoverNarrationKey);
 
             HolographicCardHover hover = btnGO.AddComponent<HolographicCardHover>();
             hover.Configure(1.055f, 14f);

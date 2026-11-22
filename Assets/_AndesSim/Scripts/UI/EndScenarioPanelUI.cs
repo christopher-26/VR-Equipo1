@@ -99,7 +99,10 @@ namespace AndesSim.UI
         private bool _isShowing = false;
         private bool _isTransitioning = false;
         private Coroutine _fadeCoroutine;
+        private BoxCollider _panelBackplateCollider;
+        private Vector3 _anchorForward = Vector3.forward;
 
+        public bool IsOpen => _isShowing;
         public bool IsTransitionBusy => _isTransitioning;
 
         private void Awake()
@@ -158,9 +161,21 @@ namespace AndesSim.UI
 
         private void OnDestroy()
         {
+            if (I == this) I = null;
             if (GameManager.I != null)
             {
                 GameManager.I.OnScenarioEnded -= HandleScenarioEnded;
+            }
+            VrSceneObstructionHelper.PopScope(transform);
+        }
+
+        private void OnDisable()
+        {
+            if (_isShowing)
+            {
+                _isShowing = false;
+                _isTransitioning = false;
+                VrSceneObstructionHelper.PopScope(transform);
             }
         }
 
@@ -213,8 +228,15 @@ namespace AndesSim.UI
             _isShowing = true;
             _isTransitioning = true;
 
-            // 1. Posicionar frente a la vista del jugador en World Space
+            if (VrInspectionOverlayManager.I != null && VrInspectionOverlayManager.I.IsOpen)
+            {
+                VrInspectionOverlayManager.I.ForceCloseOverlayImmediate();
+            }
+
+            // 1. Posicionar ergonómicamente y ocultar monitores/escritorios/fondos detrás del panel
             PositionPanelInFrontOfPlayer();
+            Transform cam = targetCamera != null ? targetCamera : (Camera.main != null ? Camera.main.transform : null);
+            VrSceneObstructionHelper.PushScope(transform, cam, transform.position, _anchorForward);
 
             if (panelRoot != null)
             {
@@ -227,6 +249,7 @@ namespace AndesSim.UI
             float elapsed = GameManager.I != null ? GameManager.I.ElapsedTime : 0f;
 
             // 2. Configurar contenidos según el modo oficial
+            AndesSim.Audio.AudioManager.I?.SuppressHoverNarrationFor(2.4f);
             if (currentMode == SimMode.Ataque)
             {
                 ConfigureAttackModeOutcome(timeCriterionMet, elapsed);
@@ -364,32 +387,57 @@ namespace AndesSim.UI
             if (defenseActionContainer != null) defenseActionContainer.SetActive(true);
         }
 
+        public bool IsPanelTransform(Transform t)
+        {
+            return t != null && (t == transform || t.IsChildOf(transform));
+        }
+
+        public bool TryRaycastPanelPlane(Ray ray, out float distance)
+        {
+            distance = 0f;
+            if (!_isShowing || panelRoot == null || !panelRoot.activeInHierarchy) return false;
+
+            if (_panelBackplateCollider != null && _panelBackplateCollider.enabled &&
+                _panelBackplateCollider.Raycast(ray, out RaycastHit hit, 5f))
+            {
+                distance = hit.distance;
+                return true;
+            }
+
+            Plane panelPlane = new Plane(-transform.forward, transform.position);
+            if (panelPlane.Raycast(ray, out float planeDist) && planeDist > 0.08f && planeDist < 5f)
+            {
+                distance = planeDist;
+                return true;
+            }
+            return false;
+        }
+
         private void PositionPanelInFrontOfPlayer()
         {
             Transform cam = targetCamera != null ? targetCamera : (Camera.main != null ? Camera.main.transform : null);
             if (cam == null) return;
 
-            Vector3 forward = cam.forward;
-            forward.y = 0f;
-            if (forward.sqrMagnitude < 0.01f) forward = Vector3.forward;
-            forward.Normalize();
+            Vector3 flatForward = new Vector3(cam.forward.x, 0f, cam.forward.z);
+            if (flatForward.sqrMagnitude < 0.001f) flatForward = Vector3.forward;
+            flatForward.Normalize();
 
-            float desiredDist = Mathf.Clamp(spawnDistanceInFront, 0.62f, 0.88f);
-            if (Physics.Raycast(cam.position, forward, out RaycastHit hit, desiredDist + 0.25f, ~0, QueryTriggerInteraction.Ignore))
-            {
-                desiredDist = Mathf.Clamp(hit.distance - 0.18f, 0.56f, desiredDist);
-            }
+            float downPitchDeg = -Mathf.Asin(Mathf.Clamp(cam.forward.y, -0.99f, 0.99f)) * Mathf.Rad2Deg;
+            float clampedPitchDeg = Mathf.Clamp(downPitchDeg, -4f, 10f);
+            _anchorForward = (Quaternion.LookRotation(flatForward, Vector3.up) * Quaternion.Euler(clampedPitchDeg, 0f, 0f) * Vector3.forward).normalized;
+
+            float baseDist = spawnDistanceInFront > 1.25f ? 0.74f : spawnDistanceInFront;
+            float desiredDist = Mathf.Clamp(baseDist, 0.64f, 0.82f);
 
             RectTransform rootRect = GetComponent<RectTransform>();
             if (rootRect != null)
             {
-                float dynamicScale = desiredDist * 0.00086f;
+                float dynamicScale = desiredDist * 0.00084f;
                 rootRect.localScale = new Vector3(dynamicScale, dynamicScale, dynamicScale);
             }
 
-            Vector3 targetPos = cam.position + (forward * desiredDist) + (Vector3.up * -0.05f);
-            transform.position = targetPos;
-            transform.rotation = Quaternion.LookRotation(forward, Vector3.up);
+            transform.position = cam.position + (_anchorForward * desiredDist);
+            transform.rotation = Quaternion.LookRotation(_anchorForward, Vector3.up);
         }
 
         private IEnumerator FadeInPanelRoutine()
@@ -574,31 +622,28 @@ namespace AndesSim.UI
 
         /// <summary>
         /// Botón 3: "Ver Créditos y Licencias"
-        /// Despliega el panel modal de autoría institucional y atribución técnica.
+        /// Abre el modal de créditos apilado limpiamente; al cerrarlo se restaura este panel sin superposiciones.
         /// </summary>
         public void OnViewCreditsClicked()
         {
             if (_isTransitioning) return;
             PlaySound(buttonClickClip, GenerateClickTone());
 
-            ClosePanelAndRun(() =>
+            CreditsAndEthicsModalUI modal = CreditsAndEthicsModalUI.I;
+            if (modal == null)
             {
-                CreditsAndEthicsModalUI modal = CreditsAndEthicsModalUI.I;
-                if (modal == null)
-                {
-                    modal = FindFirstObjectByType<CreditsAndEthicsModalUI>(FindObjectsInactive.Include);
-                }
-                if (modal != null)
-                {
-                    modal.OpenModal();
-                    return;
-                }
+                modal = FindFirstObjectByType<CreditsAndEthicsModalUI>(FindObjectsInactive.Include);
+            }
+            if (modal != null)
+            {
+                modal.OpenModal();
+                return;
+            }
 
-                if (creditsModalPanel != null)
-                {
-                    creditsModalPanel.SetActive(true);
-                }
-            });
+            if (creditsModalPanel != null)
+            {
+                creditsModalPanel.SetActive(true);
+            }
         }
 
         public void OnCloseCreditsClicked()
@@ -708,6 +753,7 @@ namespace AndesSim.UI
             {
                 creditsModalPanel.SetActive(false);
             }
+            VrSceneObstructionHelper.PopScope(transform);
         }
 
         #endregion
@@ -746,9 +792,13 @@ namespace AndesSim.UI
                 Destroy(transform.GetChild(i).gameObject);
             }
 
-            // Contenedor visual interno (mantener root activo para escuchar OnScenarioEnded)
-            panelRoot = CreateEndUiBox("Panel_EndFondo", transform, Vector2.zero, new Vector2(960f, 650f), AndesTypographyTheme.BgVoidNavy);
+            // Contenedor visual interno (100% opaco con backplate para retícula estable)
+            panelRoot = CreateEndUiBox("Panel_EndFondo", transform, Vector2.zero, new Vector2(960f, 650f), new Color(0.010f, 0.028f, 0.048f, 1.0f));
             AddEndOutline(panelRoot, ColorCodeGreen, 2.5f);
+            _panelBackplateCollider = panelRoot.AddComponent<BoxCollider>();
+            _panelBackplateCollider.size = new Vector3(960f, 650f, 12f);
+            _panelBackplateCollider.center = new Vector3(0f, 0f, 16f);
+            _panelBackplateCollider.isTrigger = true;
             CanvasGroup innerCg = panelRoot.GetComponent<CanvasGroup>();
             if (innerCg == null) innerCg = panelRoot.AddComponent<CanvasGroup>();
             HolographicPanelEntrance ent = panelRoot.GetComponent<HolographicPanelEntrance>();
@@ -791,20 +841,20 @@ namespace AndesSim.UI
             GameObject tryDefBtnObj = CreateEndGazeButton("Btn_ProbarDefensa", attackActionContainer.transform,
                 new Vector2(0f, 22f), new Vector2(620f, 60f),
                 "<b>PROBAR MODO DEFENSA</b>",
-                new Color(0.08f, 0.42f, 0.24f, 0.98f), ColorCodeGreen, 21f, Color.white);
+                new Color(0.08f, 0.42f, 0.24f, 0.98f), ColorCodeGreen, 21f, Color.white, "Voice_Hover_ProbarDefensa");
             tryDefenseModeButton = tryDefBtnObj.GetComponent<Button>();
             tryDefenseButtonText = tryDefBtnObj.GetComponentInChildren<TextMeshProUGUI>();
 
             GameObject atkSuspectsObj = CreateEndGazeButton("Btn_Ataque_Sospechosos", attackActionContainer.transform,
                 new Vector2(-215f, -44f), new Vector2(360f, 46f),
                 "<b>VER SOSPECHOSOS</b>",
-                new Color(0.10f, 0.18f, 0.26f, 0.95f), ColorLightText, 17f, ColorLightText);
+                new Color(0.10f, 0.18f, 0.26f, 0.95f), ColorLightText, 17f, ColorLightText, "Voice_Hover_VerSospechosos");
             atkSuspectsObj.GetComponent<Button>().onClick.AddListener(OnViewSuspectsClicked);
 
             GameObject atkMenuObj = CreateEndGazeButton("Btn_Ataque_Menu", attackActionContainer.transform,
                 new Vector2(215f, -44f), new Vector2(360f, 46f),
                 "<b>MENU INICIAL</b>",
-                new Color(0.16f, 0.12f, 0.16f, 0.95f), ColorLightText, 17f, ColorLightText);
+                new Color(0.16f, 0.12f, 0.16f, 0.95f), ColorLightText, 17f, ColorLightText, "Voice_Hover_MenuInicial");
             atkMenuObj.GetComponent<Button>().onClick.AddListener(OnRestartSimulationClicked);
 
             // Contenedor de botones Modo Defensa
@@ -817,19 +867,19 @@ namespace AndesSim.UI
             GameObject viewSuspObj = CreateEndGazeButton("Btn_Def_Sospechosos", defenseActionContainer.transform,
                 new Vector2(-305f, -5f), new Vector2(285f, 64f),
                 "<b>VER\nSOSPECHOSOS</b>",
-                new Color(0.08f, 0.34f, 0.22f, 0.96f), ColorCodeGreen, 18f, Color.white);
+                new Color(0.08f, 0.34f, 0.22f, 0.96f), ColorCodeGreen, 18f, Color.white, "Voice_Hover_VerSospechosos");
             viewSuspectsButton = viewSuspObj.GetComponent<Button>();
 
             GameObject viewCredObj = CreateEndGazeButton("Btn_Def_Creditos", defenseActionContainer.transform,
                 new Vector2(0f, -5f), new Vector2(285f, 64f),
                 "<b>CREDITOS\nY ETICA</b>",
-                new Color(0.10f, 0.22f, 0.34f, 0.96f), ColorLightText, 18f, Color.white);
+                new Color(0.10f, 0.22f, 0.34f, 0.96f), ColorLightText, 18f, Color.white, "Voice_Btn_CreditosEtica");
             viewCreditsButton = viewCredObj.GetComponent<Button>();
 
             GameObject restartObj = CreateEndGazeButton("Btn_Def_Menu", defenseActionContainer.transform,
                 new Vector2(305f, -5f), new Vector2(285f, 64f),
                 "<b>MENU\nINICIAL</b>",
-                new Color(0.16f, 0.24f, 0.18f, 0.96f), ColorLightText, 18f, Color.white);
+                new Color(0.16f, 0.24f, 0.18f, 0.96f), ColorLightText, 18f, Color.white, "Voice_Hover_MenuInicial");
             restartSimulationButton = restartObj.GetComponent<Button>();
 
             AndesTypographyTheme.ApplyTypographyToTree(panelRoot.transform, true, true);
@@ -880,7 +930,7 @@ namespace AndesSim.UI
             return tmp;
         }
 
-        private GameObject CreateEndGazeButton(string name, Transform parent, Vector2 pos, Vector2 size, string label, Color bgCol, Color borderCol, float fontSize, Color textCol)
+        private GameObject CreateEndGazeButton(string name, Transform parent, Vector2 pos, Vector2 size, string label, Color bgCol, Color borderCol, float fontSize, Color textCol, string hoverNarrationKey = null)
         {
             GameObject btnObj = CreateEndUiBox(name, parent, pos, size, bgCol);
             AddEndOutline(btnObj, borderCol, 2f);
@@ -903,6 +953,7 @@ namespace AndesSim.UI
             GazeInteractable gaze = btnObj.AddComponent<GazeInteractable>();
             gaze.interactableLabel = label.Replace("<b>", "").Replace("</b>", "").Replace("\n", " ");
             gaze.dwellTime = 1.1f;
+            if (!string.IsNullOrEmpty(hoverNarrationKey)) gaze.ConfigureNarration(hoverNarrationKey);
 
             btnObj.AddComponent<WorldSpaceUiGazeButton>();
             btnObj.AddComponent<HolographicCardHover>().Configure(1.045f, 14f);

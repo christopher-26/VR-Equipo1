@@ -70,7 +70,7 @@ namespace AndesSim.EditorTools
             PlayerSettings.MTRendering = false;
             Debug.Log($"{LogPrefix} Multithreaded Rendering (MTRendering) desactivado para estabilidad de Cardboard XR con GLES3.");
 
-            // 8. Desactivar OpenXR / MetaQuest en Android para garantizar compatibilidad con smartphones y visores Cardboard
+            // 8. Desactivar OpenXR y Cardboard estéreo en Android para renderizado en pantalla completa única
             var xrSettings = UnityEditor.XR.Management.XRGeneralSettingsPerBuildTarget.XRGeneralSettingsForBuildTarget(BuildTargetGroup.Android);
             if (xrSettings != null && xrSettings.Manager != null)
             {
@@ -78,12 +78,17 @@ namespace AndesSim.EditorTools
                 var loaders = new System.Collections.Generic.List<UnityEngine.XR.Management.XRLoader>(manager.activeLoaders);
                 foreach (var loader in loaders)
                 {
-                    if (loader != null && (loader.name.Contains("OpenXR") || loader.GetType().FullName.Contains("OpenXR")))
+                    if (loader == null) continue;
+                    string loaderName = loader.name ?? string.Empty;
+                    string loaderType = loader.GetType().FullName ?? string.Empty;
+                    if (loaderName.Contains("OpenXR") || loaderType.Contains("OpenXR") ||
+                        loaderName.Contains("Cardboard") || loaderType.Contains("Cardboard"))
                     {
                         manager.TryRemoveLoader(loader);
-                        Debug.Log($"{LogPrefix} Desactivado '{loader.name}' para Android: evita inyección de paquetes Oculus/MetaQuest incompatibles con smartphones estándar.");
+                        Debug.Log($"{LogPrefix} Loader '{loaderName}' removido para renderizado en pantalla completa única (sin 2 lentes).");
                     }
                 }
+                xrSettings.InitManagerOnStart = false;
                 EditorUtility.SetDirty(xrSettings);
                 EditorUtility.SetDirty(manager);
             }

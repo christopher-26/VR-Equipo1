@@ -481,7 +481,7 @@ namespace AndesSim.Editor
             PlayerSettings.Android.blitType = AndroidBlitType.Always;
             PlayerSettings.gpuSkinning = true;
 
-            // Desactivar OpenXR / MetaQuest en Android para garantizar compatibilidad con smartphones y visores Cardboard
+            // Vista única en pantalla completa (sin división estéreo de 2 lentes Cardboard XR).
             EnsureCardboardXrConfiguration();
 
             // Active Input Handling: Forzar modo exclusivo 'Input System Package (New)' (valor 1)
@@ -490,8 +490,6 @@ namespace AndesSim.Editor
 
             Debug.Log($"{LogPrefix} <color=#38F28A>PlayerSettings Android aplicados (IL2CPP, ARM64, API 26, OpenGLES3, LandscapeLeft, Cardboard Safe).</color>");
         }
-
-        private const string CardboardLoaderType = "Google.XR.Cardboard.XRLoader";
 
         public static void EnsureCardboardXrConfiguration()
         {
@@ -503,15 +501,17 @@ namespace AndesSim.Editor
                 var loaders = new List<UnityEngine.XR.Management.XRLoader>(manager.activeLoaders);
                 foreach (var loader in loaders)
                 {
-                    if (loader != null && (loader.name.Contains("OpenXR") || loader.GetType().FullName.Contains("OpenXR")))
+                    if (loader == null) continue;
+                    string loaderName = loader.name ?? string.Empty;
+                    string loaderType = loader.GetType().FullName ?? string.Empty;
+                    if (loaderName.Contains("OpenXR") || loaderType.Contains("OpenXR") ||
+                        loaderName.Contains("Cardboard") || loaderType.Contains("Cardboard"))
                     {
                         manager.TryRemoveLoader(loader);
-                        Debug.Log($"{LogPrefix} Desactivado '{loader.name}' para Android: evita inyección de paquetes Oculus/MetaQuest incompatibles con smartphones estándar.");
+                        Debug.Log($"{LogPrefix} Loader '{loaderName}' removido de Android para renderizar vista única en pantalla completa (sin pantalla dividida en 2 lentes).");
                     }
                 }
-                // Vista estéreo de Google Cardboard (paquete com.google.xr.cardboard).
-                UnityEditor.XR.Management.Metadata.XRPackageMetadataStore.AssignLoader(manager, CardboardLoaderType, buildTargetGroup);
-                settings.InitManagerOnStart = true;
+                settings.InitManagerOnStart = false;
                 EditorUtility.SetDirty(settings);
                 EditorUtility.SetDirty(manager);
                 AssetDatabase.SaveAssets();

@@ -159,8 +159,12 @@ namespace AndesSim.VR
         private bool _showingPasosView;
         private Coroutine _previewFxCoroutine;
         private Coroutine _menuTransitionCoroutine;
+        private TextMeshProUGUI[] _bottomPhasePillTexts;
+        private Image[] _bottomPhasePillBgs;
+        private TextMeshProUGUI _menuVoiceCaptionText;
 
         public bool IsTransitionBusy => _isMenuTransitioning || _isStarting;
+        public bool IsMenuVisible => gameObject.activeInHierarchy && (menuCanvasGroup == null || menuCanvasGroup.alpha > 0.05f);
 
         private struct SuspectQuickProfile
         {
@@ -226,6 +230,7 @@ namespace AndesSim.VR
         {
             AndesTypographyTheme.ApplyTypographyToTree(transform, true, true);
             SyncMenuGuidanceLabels();
+            EnsureBottomPhasesAndCaptionBar();
             SetupButtonListeners();
             UpdateTabVisuals(MenuTab.MisionYModos);
             UpdateModeDisplay();
@@ -236,7 +241,14 @@ namespace AndesSim.VR
             if (GameManager.I != null)
             {
                 GameManager.I.OnModeChanged += OnExternalModeChanged;
+                GameManager.I.OnPhaseProgressUpdated += RefreshBottomPhasePills;
             }
+            if (AudioManager.I != null)
+            {
+                AudioManager.I.OnNarrationStarted += HandleMenuNarrationStarted;
+                AudioManager.I.OnNarrationStopped += HandleMenuNarrationStopped;
+            }
+            RefreshBottomPhasePills();
         }
 
         private void OnDestroy()
@@ -245,11 +257,26 @@ namespace AndesSim.VR
             if (GameManager.I != null)
             {
                 GameManager.I.OnModeChanged -= OnExternalModeChanged;
+                GameManager.I.OnPhaseProgressUpdated -= RefreshBottomPhasePills;
+            }
+            if (AudioManager.I != null)
+            {
+                AudioManager.I.OnNarrationStarted -= HandleMenuNarrationStarted;
+                AudioManager.I.OnNarrationStopped -= HandleMenuNarrationStopped;
             }
         }
 
         private void SetupButtonListeners()
         {
+            string[] tabHoverVoices =
+            {
+                "Voice_Btn_MenuTab_Inicio",
+                "Voice_Btn_MenuTab_Mapa",
+                "Voice_Btn_MenuTab_Sospechosos",
+                "Voice_Btn_MenuTab_Guia",
+                "Voice_Btn_MenuTab_Ajustes"
+            };
+
             if (tabButtons != null)
             {
                 for (int i = 0; i < tabButtons.Length; i++)
@@ -258,30 +285,90 @@ namespace AndesSim.VR
                     if (tabButtons[i] != null)
                     {
                         tabButtons[i].onClick.AddListener(() => SwitchTab((MenuTab)index));
+                        if (index < tabHoverVoices.Length)
+                        {
+                            AssignHoverNarration(tabButtons[i].gameObject, tabHoverVoices[index]);
+                        }
                     }
                 }
             }
 
-            if (btnModoAtaque != null) btnModoAtaque.onClick.AddListener(() => SelectMode(SimMode.Ataque));
-            if (btnModoDefensa != null) btnModoDefensa.onClick.AddListener(() => SelectMode(SimMode.Defensa));
-            if (btnIniciarSimulacion != null) btnIniciarSimulacion.onClick.AddListener(IniciarSimulacion);
+            if (btnModoAtaque != null)
+            {
+                btnModoAtaque.onClick.AddListener(() => SelectMode(SimMode.Ataque));
+                AssignHoverNarration(btnModoAtaque.gameObject, "Voice_Hover_ModoAtaque");
+            }
+            if (btnModoDefensa != null)
+            {
+                btnModoDefensa.onClick.AddListener(() => SelectMode(SimMode.Defensa));
+                AssignHoverNarration(btnModoDefensa.gameObject, "Voice_Hover_ModoDefensa");
+            }
+            if (btnIniciarSimulacion != null)
+            {
+                btnIniciarSimulacion.onClick.AddListener(IniciarSimulacion);
+                AssignHoverNarration(btnIniciarSimulacion.gameObject, "Voice_Btn_IniciarSim");
+            }
 
             if (btnDwellRapido != null) btnDwellRapido.onClick.AddListener(() => SetDwellTime(1.0f));
             if (btnDwellEstandar != null) btnDwellEstandar.onClick.AddListener(() => SetDwellTime(1.6f));
             if (btnDwellAccesible != null) btnDwellAccesible.onClick.AddListener(() => SetDwellTime(2.4f));
 
-            if (btnToggleAudio != null) btnToggleAudio.onClick.AddListener(ToggleAudio);
-            if (btnTestVoice != null) btnTestVoice.onClick.AddListener(PlayTestVoiceSample);
+            if (btnToggleAudio != null)
+            {
+                btnToggleAudio.onClick.AddListener(ToggleAudio);
+                AssignHoverNarration(btnToggleAudio.gameObject, "Voice_Btn_AudioToggle");
+            }
+            if (btnTestVoice != null)
+            {
+                btnTestVoice.onClick.AddListener(PlayTestVoiceSample);
+                AssignHoverNarration(btnTestVoice.gameObject, "Voice_Btn_TestVoice");
+            }
 
-            if (btnLightClara != null) btnLightClara.onClick.AddListener(() => ApplyLightingPreset(SocLightingPreset.OficinaClara));
-            if (btnLightCyan != null) btnLightCyan.onClick.AddListener(() => ApplyLightingPreset(SocLightingPreset.SocCyan));
-            if (btnLightNocturna != null) btnLightNocturna.onClick.AddListener(() => ApplyLightingPreset(SocLightingPreset.CyberNocturno));
+            if (btnLightClara != null)
+            {
+                btnLightClara.onClick.AddListener(() => ApplyLightingPreset(SocLightingPreset.OficinaClara));
+                AssignHoverNarration(btnLightClara.gameObject, "Voice_Btn_Iluminacion");
+            }
+            if (btnLightCyan != null)
+            {
+                btnLightCyan.onClick.AddListener(() => ApplyLightingPreset(SocLightingPreset.SocCyan));
+                AssignHoverNarration(btnLightCyan.gameObject, "Voice_Btn_Iluminacion");
+            }
+            if (btnLightNocturna != null)
+            {
+                btnLightNocturna.onClick.AddListener(() => ApplyLightingPreset(SocLightingPreset.CyberNocturno));
+                AssignHoverNarration(btnLightNocturna.gameObject, "Voice_Btn_Iluminacion");
+            }
 
-            if (btnPreviewVirusFx != null) btnPreviewVirusFx.onClick.AddListener(StartVirusPreviewFromMenu);
+            if (btnPreviewVirusFx != null)
+            {
+                btnPreviewVirusFx.onClick.AddListener(StartVirusPreviewFromMenu);
+                AssignHoverNarration(btnPreviewVirusFx.gameObject, "Voice_Btn_DemoVirus");
+            }
 
-            if (btnTogglePasos != null) btnTogglePasos.onClick.AddListener(TogglePasosView);
-            if (btnAbrirCreditos != null) btnAbrirCreditos.onClick.AddListener(OpenCreditsModal);
+            if (btnTogglePasos != null)
+            {
+                btnTogglePasos.onClick.AddListener(TogglePasosView);
+                AssignHoverNarration(btnTogglePasos.gameObject, "Voice_04_GuiaPasosMenu");
+            }
+            if (btnAbrirCreditos != null)
+            {
+                btnAbrirCreditos.onClick.AddListener(OpenCreditsModal);
+                AssignHoverNarration(btnAbrirCreditos.gameObject, "Voice_Btn_CreditosEtica");
+            }
+            Transform creditsTab4Tr = transform.Find("Holo_MenuFloatFrame/Canvas_MenuInicio_Simple/Tab_4_AjustesYFx/Btn_CreditsTab4");
+            if (creditsTab4Tr != null)
+            {
+                AssignHoverNarration(creditsTab4Tr.gameObject, "Voice_Btn_CreditosEtica");
+            }
 
+            string[] tpHoverVoices =
+            {
+                "Voice_Hover_QuickTp_PC1",
+                "Voice_Hover_QuickTp_PC2",
+                "Voice_Hover_QuickTp_PC3",
+                "Voice_Hover_QuickTp_Tablero"
+            };
             if (quickTeleportButtons != null && quickTeleportPointNames != null)
             {
                 int count = Mathf.Min(quickTeleportButtons.Length, quickTeleportPointNames.Length);
@@ -291,10 +378,21 @@ namespace AndesSim.VR
                     if (quickTeleportButtons[i] != null && !string.IsNullOrEmpty(tpName))
                     {
                         quickTeleportButtons[i].onClick.AddListener(() => IniciarSimulacionToPoint(tpName));
+                        if (i < tpHoverVoices.Length)
+                        {
+                            AssignHoverNarration(quickTeleportButtons[i].gameObject, tpHoverVoices[i]);
+                        }
                     }
                 }
             }
 
+            string[] suspectVoices =
+            {
+                "Voice_Suspect_SamuelTorres",
+                "Voice_Suspect_HugoBenavides",
+                "Voice_Suspect_CarlaMendoza",
+                "Voice_Suspect_RenzoAliaga"
+            };
             if (suspectCardsButtons != null)
             {
                 for (int i = 0; i < suspectCardsButtons.Length; i++)
@@ -303,6 +401,10 @@ namespace AndesSim.VR
                     if (suspectCardsButtons[i] != null)
                     {
                         suspectCardsButtons[i].onClick.AddListener(() => SelectSuspectPreview(idx, silent: false));
+                        if (idx < suspectVoices.Length)
+                        {
+                            AssignHoverNarration(suspectCardsButtons[i].gameObject, suspectVoices[idx]);
+                        }
                     }
                 }
             }
@@ -310,9 +412,17 @@ namespace AndesSim.VR
             if (btnGoTableroFromMenu != null)
             {
                 btnGoTableroFromMenu.onClick.AddListener(() => IniciarSimulacionToPoint("Teleport_TableroSospechosos"));
+                AssignHoverNarration(btnGoTableroFromMenu.gameObject, "Voice_Hover_QuickTp_Tablero");
             }
 
             SetPasosViewVisible(false);
+        }
+
+        private static void AssignHoverNarration(GameObject go, string hoverKey)
+        {
+            if (go == null || string.IsNullOrEmpty(hoverKey)) return;
+            GazeInteractable gaze = go.GetComponent<GazeInteractable>();
+            if (gaze != null) gaze.ConfigureNarration(hoverKey);
         }
 
         public void SwitchTab(MenuTab tab)
@@ -320,6 +430,20 @@ namespace AndesSim.VR
             if (_isMenuTransitioning || _isStarting || tab == _currentTab) return;
             _currentTab = tab;
             PlayUiSound(tabSwitchSound, 880f);
+            AudioManager.I?.SuppressHoverNarrationFor(1.7f);
+            string[] tabVoices =
+            {
+                "Voice_Btn_MenuTab_Inicio",
+                "Voice_Btn_MenuTab_Mapa",
+                "Voice_Btn_MenuTab_Sospechosos",
+                "Voice_Btn_MenuTab_Guia",
+                "Voice_Btn_MenuTab_Ajustes"
+            };
+            int tabIdx = (int)tab;
+            if (tabIdx >= 0 && tabIdx < tabVoices.Length)
+            {
+                AudioManager.I?.PlayNarration(tabVoices[tabIdx], true, 1.2f);
+            }
 
             if (!gameObject.activeInHierarchy || tabPanels == null || tabPanels.Length == 0)
             {
@@ -419,7 +543,18 @@ namespace AndesSim.VR
         {
             if (!silent && IsTransitionBusy) return;
             _selectedSuspectIdx = Mathf.Clamp(index, 0, DefaultSuspectProfiles.Length - 1);
-            if (!silent) PlayUiSound(tabSwitchSound, 760f);
+            if (!silent)
+            {
+                PlayUiSound(tabSwitchSound, 760f);
+                string[] suspectVoices =
+                {
+                    "Voice_Suspect_SamuelTorres",
+                    "Voice_Suspect_HugoBenavides",
+                    "Voice_Suspect_CarlaMendoza",
+                    "Voice_Suspect_RenzoAliaga"
+                };
+                AudioManager.I?.PlayNarration(suspectVoices[_selectedSuspectIdx], true, 1.0f);
+            }
 
             SuspectQuickProfile prof = DefaultSuspectProfiles[_selectedSuspectIdx];
             if (suspectPreviewTitle != null) suspectPreviewTitle.text = prof.Name;
@@ -451,6 +586,7 @@ namespace AndesSim.VR
         {
             if (IsTransitionBusy) return;
             PlayUiSound(tabSwitchSound, 940f);
+            AudioManager.I?.PlayNarration("Voice_Btn_Iluminacion", true, 1.5f);
             if (SocLightingController.I != null)
             {
                 SocLightingController.I.ApplyLightingPreset(preset);
@@ -483,13 +619,14 @@ namespace AndesSim.VR
             PlayUiSound(tabSwitchSound, 1020f);
             if (AudioManager.I != null)
             {
-                AudioManager.I.PlayNarration("Voice_01_Bienvenida", true, 0f);
+                AudioManager.I.PlayNarration("Voice_Btn_TestVoice", true, 0f);
             }
         }
 
         public void StartVirusPreviewFromMenu()
         {
             if (IsTransitionBusy) return;
+            AudioManager.I?.PlayNarration("Voice_Btn_DemoVirus", true, 1.5f);
             if (_previewFxCoroutine != null) StopCoroutine(_previewFxCoroutine);
             _previewFxCoroutine = StartCoroutine(PreviewVirusPanoramicRoutine());
         }
@@ -574,6 +711,7 @@ namespace AndesSim.VR
         private void OnExternalModeChanged(SimMode newMode)
         {
             UpdateModeDisplay();
+            RefreshBottomPhasePills();
         }
 
         private void UpdateModeDisplay()
@@ -728,6 +866,135 @@ namespace AndesSim.VR
             }
         }
 
+        private void EnsureBottomPhasesAndCaptionBar()
+        {
+            Transform canvasTr = transform.Find("Holo_MenuFloatFrame/Canvas_MenuInicio_Simple");
+            Transform tab0Tr = canvasTr != null ? canvasTr.Find("Tab_0_Inicio") : null;
+            if (canvasTr == null || tab0Tr == null || tab0Tr.Find("Bottom_3Phases_Bar") != null) return;
+
+            // Ajustar botones inferiores de Tab 0 para dar espacio cómodo y simétrico a las 3 fases + subtítulo dentro del marco
+            if (btnIniciarSimulacion != null && btnIniciarSimulacion.transform is RectTransform startRt)
+            {
+                startRt.anchoredPosition = new Vector2(startRt.anchoredPosition.x, -140f);
+                startRt.sizeDelta = new Vector2(startRt.sizeDelta.x, 58f);
+            }
+            if (btnTogglePasos != null && btnTogglePasos.transform is RectTransform pasosRt)
+            {
+                pasosRt.anchoredPosition = new Vector2(pasosRt.anchoredPosition.x, -202f);
+                pasosRt.sizeDelta = new Vector2(pasosRt.sizeDelta.x, 42f);
+            }
+            if (btnAbrirCreditos != null && btnAbrirCreditos.transform is RectTransform credRt)
+            {
+                credRt.anchoredPosition = new Vector2(credRt.anchoredPosition.x, -202f);
+                credRt.sizeDelta = new Vector2(credRt.sizeDelta.x, 42f);
+            }
+
+            GameObject barGO = new GameObject("Bottom_3Phases_Bar");
+            barGO.transform.SetParent(tab0Tr, false);
+            RectTransform barRect = barGO.AddComponent<RectTransform>();
+            barRect.anchoredPosition = new Vector2(0f, -254f);
+            barRect.sizeDelta = new Vector2(930f, 40f);
+            Image barBg = barGO.AddComponent<Image>();
+            barBg.color = new Color(0.03f, 0.08f, 0.14f, 0.96f);
+            barBg.raycastTarget = false;
+
+            _bottomPhasePillBgs = new Image[3];
+            _bottomPhasePillTexts = new TextMeshProUGUI[3];
+
+            for (int i = 0; i < 3; i++)
+            {
+                float px = (i - 1) * 304f;
+                GameObject pill = new GameObject($"PhasePill_{i}");
+                pill.transform.SetParent(barGO.transform, false);
+                RectTransform pr = pill.AddComponent<RectTransform>();
+                pr.anchoredPosition = new Vector2(px, 0f);
+                pr.sizeDelta = new Vector2(290f, 34f);
+                Image pImg = pill.AddComponent<Image>();
+                pImg.color = new Color(0.07f, 0.14f, 0.22f, 0.96f);
+                pImg.raycastTarget = false;
+                _bottomPhasePillBgs[i] = pImg;
+
+                GameObject txtGo = new GameObject("Txt");
+                txtGo.transform.SetParent(pill.transform, false);
+                RectTransform tr = txtGo.AddComponent<RectTransform>();
+                tr.anchorMin = Vector2.zero;
+                tr.anchorMax = Vector2.one;
+                tr.sizeDelta = new Vector2(-10f, -4f);
+                TextMeshProUGUI tmp = txtGo.AddComponent<TextMeshProUGUI>();
+                AndesTypographyTheme.StyleBadge(tmp, AndesTypographyTheme.TextPrimary, 12.5f);
+                tmp.raycastTarget = false;
+                _bottomPhasePillTexts[i] = tmp;
+            }
+
+            // Barra de subtítulo guía integrada limpiamente en la base interna del menú
+            GameObject capGo = new GameObject("Menu_VoiceCaptionPill");
+            capGo.transform.SetParent(canvasTr, false);
+            RectTransform capRect = capGo.AddComponent<RectTransform>();
+            capRect.anchoredPosition = new Vector2(0f, -298f);
+            capRect.sizeDelta = new Vector2(930f, 36f);
+            Image capImg = capGo.AddComponent<Image>();
+            capImg.color = new Color(0.015f, 0.045f, 0.09f, 0.96f);
+            capImg.raycastTarget = false;
+
+            GameObject capTxtGo = new GameObject("Txt_MenuVoiceCaption");
+            capTxtGo.transform.SetParent(capGo.transform, false);
+            RectTransform ctr = capTxtGo.AddComponent<RectTransform>();
+            ctr.anchorMin = Vector2.zero;
+            ctr.anchorMax = Vector2.one;
+            ctr.sizeDelta = new Vector2(-20f, -4f);
+            _menuVoiceCaptionText = capTxtGo.AddComponent<TextMeshProUGUI>();
+            AndesTypographyTheme.StyleBodyCentered(_menuVoiceCaptionText, AndesTypographyTheme.AccentCyan, 13f, 4f);
+            _menuVoiceCaptionText.text = "Pulsa o haz clic sobre cualquier botón para activarlo y escuchar qué hace.";
+            _menuVoiceCaptionText.raycastTarget = false;
+
+            AndesTypographyTheme.ApplyTypographyToTree(barGO.transform, true, true);
+            AndesTypographyTheme.ApplyTypographyToTree(capGo.transform, true, true);
+        }
+
+        private void RefreshBottomPhasePills()
+        {
+            if (_bottomPhasePillTexts == null || _bottomPhasePillBgs == null) return;
+            SimMode mode = GameManager.I != null ? GameManager.I.mode : SimMode.Ataque;
+            string[] names = mode == SimMode.Defensa
+                ? new[] { "1. SANDBOX (PC 1)", "2. MFA/VLAN (PC 2)", "3. FIREWALL (PC 3)" }
+                : new[] { "1. CORREO (PC 1)", "2. SWIFT (PC 2)", "3. SIEM (PC 3)" };
+
+            for (int i = 0; i < 3; i++)
+            {
+                bool done = GameManager.I != null && GameManager.I.IsPhaseCompleted(mode, i);
+                if (_bottomPhasePillBgs[i] != null)
+                {
+                    _bottomPhasePillBgs[i].color = done
+                        ? new Color(0.07f, 0.30f, 0.18f, 0.98f)
+                        : new Color(0.07f, 0.14f, 0.22f, 0.96f);
+                }
+                if (_bottomPhasePillTexts[i] != null)
+                {
+                    _bottomPhasePillTexts[i].text = done
+                        ? $"<color=#38F28A><b>[✓] {names[i]}</b></color>"
+                        : $"<color=#ADC4DD>[○] {names[i]}</color>";
+                }
+            }
+        }
+
+        private void HandleMenuNarrationStarted(string _, string caption)
+        {
+            if (_menuVoiceCaptionText != null && !string.IsNullOrEmpty(caption))
+            {
+                _menuVoiceCaptionText.text = $"<color=#00E5FF><b>GUIA:</b></color> <color=#E8F1FC>{caption}</color>";
+            }
+        }
+
+        private void HandleMenuNarrationStopped()
+        {
+            if (_menuVoiceCaptionText != null)
+            {
+                SimMode mode = GameManager.I != null ? GameManager.I.mode : SimMode.Ataque;
+                int done = GameManager.I != null ? GameManager.I.GetCompletedPhaseCount(mode) : 0;
+                _menuVoiceCaptionText.text = $"<color=#94A3B8>Fases completadas ({mode}): <b>{done}/3</b> · Pulsa cualquier botón para activarlo y escuchar qué hace.</color>";
+            }
+        }
+
         public void ToggleAudio()
         {
             _audioMuted = !_audioMuted;
@@ -739,6 +1006,10 @@ namespace AndesSim.VR
             }
 
             PlayUiSound(tabSwitchSound, _audioMuted ? 300f : 800f);
+            if (!_audioMuted && AudioManager.I != null)
+            {
+                AudioManager.I.PlayNarration("Voice_Btn_AudioToggle", true, 0.5f);
+            }
         }
 
         private void DisableAutoPlayOnEntrances()
@@ -897,20 +1168,18 @@ namespace AndesSim.VR
             {
                 ScenarioFlowController.I.SetStep(ScenarioStep.Step2_Oficina3D);
             }
-            if (AudioManager.I != null)
-            {
-                AudioManager.I.PlayNarration("Voice_05_InicioOficina", true, 2.0f);
-            }
 
             _isStarting = false;
             _isMenuTransitioning = false;
 
             // Abrir automáticamente la interfaz guiada de la estación inicial después de terminar el teletransporte
+            bool openedStationOverlay = false;
             if (VrInspectionOverlayManager.I != null)
             {
                 string destName = targetPoint != null ? targetPoint.gameObject.name : string.Empty;
                 if (destName.IndexOf("Puesto2", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
+                    openedStationOverlay = true;
                     if (GameManager.I != null && GameManager.I.mode == SimMode.Defensa)
                         VrInspectionOverlayManager.I.OpenQuarantineInspection(1);
                     else
@@ -919,6 +1188,7 @@ namespace AndesSim.VR
                 else if (destName.IndexOf("Puesto3", StringComparison.OrdinalIgnoreCase) >= 0 ||
                          destName.IndexOf("Logs", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
+                    openedStationOverlay = true;
                     if (GameManager.I != null && GameManager.I.mode == SimMode.Defensa)
                         VrInspectionOverlayManager.I.OpenQuarantineInspection(2);
                     else
@@ -927,11 +1197,17 @@ namespace AndesSim.VR
                 else if (destName.IndexOf("Tablero", StringComparison.OrdinalIgnoreCase) < 0 &&
                          destName.IndexOf("ConsolaDefensa", StringComparison.OrdinalIgnoreCase) < 0)
                 {
+                    openedStationOverlay = true;
                     if (GameManager.I != null && GameManager.I.mode == SimMode.Defensa)
                         VrInspectionOverlayManager.I.OpenQuarantineInspection(0);
                     else
                         VrInspectionOverlayManager.I.OpenEmailInspection(0);
                 }
+            }
+
+            if (!openedStationOverlay && AudioManager.I != null)
+            {
+                AudioManager.I.PlayNarration("Voice_05_InicioOficina", true, 2.0f);
             }
 
             HideMenu();
